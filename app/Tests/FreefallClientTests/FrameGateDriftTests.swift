@@ -9,9 +9,16 @@ struct FrameGateDriftTests {
         grid[0] = 86  // exactly at threshold
         grid[FrameGate.cols + 20] = 70
         grid[3 * FrameGate.cols + 4] = 100
+        grid[3 * FrameGate.cols + 24] = 100  // changed interior cell
         grid[3 * FrameGate.cols + 50] = 60
         grid[7 * FrameGate.cols + 10] = 90
         #expect(gate.feed(grid, width: 1280, height: 800) == [20, 5, 235, 35])
+        #expect(gate.lastMask?.enumerated().compactMap { $0.element ? $0.offset : nil } == [
+            FrameGate.cols + 20, 3 * FrameGate.cols + 4, 3 * FrameGate.cols + 24,
+            3 * FrameGate.cols + 50, 7 * FrameGate.cols + 10,
+        ])
+        #expect(gate.feed(grid, width: 1280, height: 800) == nil)
+        #expect(gate.lastMask == nil)
     }
 
     @Test func smallCropsIncludeThePixelThatChanged() throws {
