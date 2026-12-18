@@ -14,6 +14,9 @@ public struct FrameGate {
     public static let cols = 256, rows = 160
     public var threshold: Int
     public private(set) var last: [UInt8]?
+    /// The cells the last reported change touched; nil for a first or
+    /// unchanged frame.
+    public private(set) var lastMask: [Bool]?
 
     public init(threshold: Int = 6) { self.threshold = threshold }
 
@@ -42,19 +45,28 @@ public struct FrameGate {
     public mutating func feed(_ grid: [UInt8], width: Int, height: Int) -> [Int]? {
         guard let prev = last, prev.count == grid.count else {
             last = grid
+            lastMask = nil
             return [0, 0, width, height]
         }
+        var mask = [Bool](repeating: false, count: grid.count)
         var minC = Int.max, minR = Int.max, maxC = -1, maxR = -1
         func changed(_ i: Int) -> Bool { abs(Int(grid[i]) - Int(prev[i])) > threshold }
         // Only the first and last changed samples in a row can extend the bounds.
         for start in stride(from: 0, to: grid.count, by: Self.cols) {
             let row = start..<min(start + Self.cols, grid.count)
             guard let left = row.first(where: changed), let right = row.last(where: changed) else { continue }
+            // Bounds need only the endpoints. Stale-click checks also need the exact interior.
+            mask[left] = true
+            mask[right] = true
+            if right > left + 1 {
+                for i in (left + 1)..<right where changed(i) { mask[i] = true }
+            }
             let r = start / Self.cols
             minC = min(minC, left - start); maxC = max(maxC, right - start)
             minR = min(minR, r); maxR = r
         }
-        guard maxC >= 0 else { return nil }
+        guard maxC >= 0 else { lastMask = nil; return nil }
+        lastMask = mask
         // Keep the baseline until a change is reported so successive small
         // updates can accumulate instead of disappearing into heartbeats.
         last = grid
@@ -66,5 +78,5 @@ public struct FrameGate {
         return [x, y, right - x, bottom - y]
     }
 
-    public mutating func reset() { last = nil }
+    public mutating func reset() { last = nil; lastMask = nil }
 }
