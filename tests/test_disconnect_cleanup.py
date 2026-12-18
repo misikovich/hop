@@ -17,13 +17,15 @@ def test_closing_a_disconnected_session_releases_resources_without_sending():
             close=AsyncMock(), cancel_tools=Mock(return_value=[]), backend=SimpleNamespace(name="fake")
         )
         session.live = live
-        session.capture = SimpleNamespace(stop=Mock())
+        capture = SimpleNamespace(stop=Mock())
+        session.capture = capture
         session.telemetry = SimpleNamespace(close=Mock())
 
         await session.close()
 
         live.close.assert_awaited_once()
-        session.capture.stop.assert_called_once()
+        capture.stop.assert_called_once()
+        assert session.capture is None
         session.telemetry.close.assert_called_once()
         socket.send.assert_not_awaited()
 
@@ -37,13 +39,15 @@ def test_cleanup_finishes_even_when_the_backend_close_fails():
             close=AsyncMock(side_effect=RuntimeError("close failed")),
             cancel_tools=Mock(),
         )
-        session.capture = SimpleNamespace(stop=Mock())
+        capture = SimpleNamespace(stop=Mock())
+        session.capture = capture
         session.telemetry = SimpleNamespace(close=Mock())
 
         with pytest.raises(RuntimeError, match="close failed"):
             await session.close()
 
-        session.capture.stop.assert_called_once()
+        capture.stop.assert_called_once()
+        assert session.capture is None
         session.telemetry.close.assert_called_once()
 
     asyncio.run(run())
