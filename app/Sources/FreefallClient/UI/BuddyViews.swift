@@ -1,8 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// The Drop: a circle (r 9, centre 16,16 in a 28 pt box) with a tangent point
-/// at (3, 3), which is the hotspot.
+/// The original Drop brand mark, used in the app chrome.
 public struct DropShape: Shape {
     public init() {}
     public func path(in rect: CGRect) -> Path {
@@ -20,38 +19,13 @@ public struct DropShape: Shape {
     }
 }
 
-/// Inner glyph: pause bars, check or "!".
-struct BuddyGlyph: View {
-    let state: BuddyState
-    var body: some View {
-        Group {
-            switch state {
-            case .paused, .waiting:
-                HStack(spacing: 2.2) {
-                    RoundedRectangle(cornerRadius: 0.8).frame(width: 2.2, height: 7)
-                    RoundedRectangle(cornerRadius: 0.8).frame(width: 2.2, height: 7)
-                }
-            case .error:
-                Text("!").font(.system(size: 10, weight: .heavy))
-            case .done:
-                Image(systemName: "checkmark").font(.system(size: 7.5, weight: .heavy))
-            default:
-                EmptyView()
-            }
-        }
-        .foregroundStyle(.white)
-        .position(x: 16, y: 16)
-        .transition(.scale.combined(with: .opacity))
-    }
-}
-
-/// The companion body with its state effects. 28 x 28, tip at (3, 3).
+/// The center of the disk is the action point, even during breathing and flight.
 public struct BuddyView: View {
     public let state: BuddyState
-    public var micLevel: Double = 0
-    public var time: Double = 0
-    public var breath: Double = 0
-    public var burst: Double? = nil  // seconds since a done burst started
+    public var micLevel: Double
+    public var time: Double
+    public var breath: Double
+    public var burst: Double?
 
     public init(state: BuddyState, micLevel: Double = 0, time: Double = 0, breath: Double = 0, burst: Double? = nil) {
         self.state = state
@@ -61,80 +35,129 @@ public struct BuddyView: View {
         self.burst = burst
     }
 
-    var glow: (Color, CGFloat, CGFloat) {
-        switch state {
-        case .waiting, .paused: return (Theme.Palette.hold.opacity(0.45), 7, 4)
-        case .error: return (Theme.Palette.cutaway.opacity(0.4), 6, 4)
-        case .working: return (Theme.Palette.canopy.opacity(0.55), 10, 6)
-        default: return (Theme.Palette.canopy.opacity(0.40), 6, 4)
-        }
-    }
-
     public var body: some View {
         let reduce = Theme.Motion.reduce
+        let contrast = Theme.Accessibility.increaseContrast
+        let diameter = Theme.Buddy.diameter
         ZStack {
             if state == .listening {
-                let lv = micLevel
-                Circle().stroke(Theme.Palette.canopy, lineWidth: 1.6)
-                    .frame(width: 22, height: 22)
-                    .scaleEffect(reduce ? 1.3 : 1 + lv * 0.9)
-                    .opacity(reduce ? 0.2 + lv * 0.5 : 0.55)
-                    .position(x: 16, y: 16)
-                if !reduce {
-                    Circle().stroke(Theme.Palette.canopy, lineWidth: 1.2)
-                        .frame(width: 22, height: 22)
-                        .scaleEffect(1.3 + lv * 1.3)
-                        .opacity(0.22)
-                        .position(x: 16, y: 16)
+                Circle().fill(state.dot.opacity(0.12 + micLevel * 0.12))
+                    .overlay(Circle().stroke(state.dot.opacity(0.4), lineWidth: 1))
+                    .scaleEffect(reduce ? 1.35 : 1.18 + 0.78 * micLevel)
+            }
+            if let b = burst, (0..<0.6).contains(b), !reduce {
+                Circle().stroke(Theme.Palette.landed, lineWidth: 1)
+                    .scaleEffect(1 + 1.4 * (1 - pow(1 - b / 0.6, 3)))
+                    .opacity(0.65 * (1 - b / 0.6))
+            }
+            Circle()
+                .fill(Theme.Gradient.body(for: state))
+                .overlay(Circle().strokeBorder(.white, lineWidth: contrast ? 2 : 1.5))
+                .overlay(Circle().stroke(.black.opacity(contrast ? 0.8 : 0.16), lineWidth: contrast ? 1.5 : 0.5))
+                .compositingGroup()
+                .shadow(color: .black.opacity(0.22), radius: 1, y: 1)
+                .shadow(color: .black.opacity(0.18), radius: 4, y: 2)
+            glyph
+                .foregroundStyle(.white)
+                .id(state == .working ? .idle : state)
+                .transition(reduce ? .opacity : .scale(scale: 0.25).combined(with: .opacity))
+        }
+        .frame(width: diameter, height: diameter)
+        .scaleEffect(1 + (reduce ? 0 : 0.035 * breath))
+        .frame(width: Theme.Buddy.size, height: Theme.Buddy.size)
+        .animation(.easeOut(duration: Theme.Duration.fast), value: state)
+        .accessibilityHidden(true)
+    }
+
+    @ViewBuilder private var glyph: some View {
+        switch state {
+        case .paused, .waiting:
+            Image(systemName: "pause.fill").font(.system(size: 8, weight: .bold))
+        case .error:
+            Image(systemName: "exclamationmark").font(.system(size: 10, weight: .black))
+        case .done:
+            Image(systemName: "checkmark").font(.system(size: 9, weight: .black))
+        case .listening:
+            HStack(spacing: 1.5) {
+                ForEach(0..<3) { i in
+                    Capsule().frame(width: 1.7, height: (i == 1 ? 5 : 3) + micLevel * (i == 1 ? 5 : 3))
                 }
             }
-            if let b = burst, b < 0.6 {
-                Circle().stroke(Theme.Palette.landed, lineWidth: 2)
-                    .frame(width: 22, height: 22)
-                    .scaleEffect(0.6 + 1.6 * (b / 0.6))
-                    .opacity(0.5 * (1 - b / 0.6))
-                    .position(x: 16, y: 16)
-            }
-            // Two stacked fills so state colour crossfades instead of interpolating gradients.
-            DropShape().fill(Theme.Gradient.body(for: .idle)).opacity(state.usesCanopy ? 1 : 0)
-            DropShape().fill(Theme.Gradient.body(for: state)).opacity(state.usesCanopy ? 0 : 1)
-            if state == .thinking {
-                ShimmerBand(time: time).frame(width: 28, height: 28).clipped().mask(DropShape())
-            }
-            Ellipse().fill(.white.opacity(0.35)).frame(width: 9, height: 6)
-                .rotationEffect(.degrees(-45)).position(x: 12.5, y: 12.5)
-            if Theme.Accessibility.increaseContrast {
-                DropShape().stroke(Theme.Palette.ink.opacity(0.6), lineWidth: 2.6)
-            }
-            DropShape().stroke(.white.opacity(0.95), lineWidth: 1.6)
-            BuddyGlyph(state: state)
+        case .thinking:
+            Circle().trim(from: 0, to: 0.68)
+                .stroke(style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
+                .frame(width: 8, height: 8)
+                .rotationEffect(.degrees(Theme.Motion.reduce ? 0 : 360 * time.truncatingRemainder(dividingBy: 1)))
+        case .idle, .working:
+            Circle().frame(width: 5, height: 5)
         }
-        .frame(width: 28, height: 28)
-        .compositingGroup()
-        .shadow(color: glow.0, radius: glow.1, y: glow.2)
-        .scaleEffect(1 + 0.035 * breath, anchor: UnitPoint(x: 16 / 28, y: 16 / 28))
-        .offset(y: -1.5 * breath)
-        .animation(.easeInOut(duration: Theme.Duration.fast), value: state)
-        .accessibilityHidden(true)
     }
 }
 
-extension BuddyState {
-    var usesCanopy: Bool { !(self == .waiting || self == .paused || self == .error) }
-}
+/// Shared by the live overlay and the offscreen renderer. Only the disk stretches,
+/// so the point of contact and the surrounding controls never shift with it.
+struct CursorLayer: View {
+    let pose: BuddyModel.Pose
+    let center: CGPoint
+    let state: BuddyState
+    var micLevel: Double = 0
+    var burst: Double?
+    var ripple: (point: CGPoint, age: Double)?
 
-/// A light band sweeping across at 115 degrees every 1.1 s.
-struct ShimmerBand: View {
-    let time: Double
     var body: some View {
-        let phase: Double = time.truncatingRemainder(dividingBy: 1.1) / 1.1
-        let colors: [Color] = [Color.clear, Color.white.opacity(0.8), Theme.Palette.sky.opacity(0.5), Color.clear]
-        let x: CGFloat = -24 + 48 * CGFloat(phase)
-        return LinearGradient(colors: colors, startPoint: .leading, endPoint: .trailing)
-            .frame(width: 14, height: 48)
-            .rotationEffect(.degrees(25))
-            .offset(x: x)
-            .frame(width: 28, height: 28)
+        let reduce = Theme.Motion.reduce
+        let stretch = reduce ? 1 : pose.scale
+        let angle = stretch == 1 ? 0 : pose.tilt
+        ZStack {
+            if !reduce, !pose.trail.isEmpty {
+                trail
+            }
+            if !reduce, let ripple {
+                let k = min(1, max(0, ripple.age / 0.6))
+                Circle().stroke(Theme.Palette.canopy, lineWidth: 1.5)
+                    .frame(width: Theme.Buddy.diameter, height: Theme.Buddy.diameter)
+                    .scaleEffect(1 + 1.35 * (1 - pow(1 - k, 3)))
+                    .opacity(0.6 * (1 - k) * (1 - k))
+                    .position(ripple.point)
+            }
+            BuddyView(state: state, micLevel: micLevel, time: pose.time, breath: pose.breath, burst: burst)
+                // Rotate into the travel axis and back to keep symbols upright.
+                .rotationEffect(.degrees(-angle))
+                .scaleEffect(x: stretch, y: 1 / stretch)
+                .rotationEffect(.degrees(angle))
+                .scaleEffect(reduce ? 1 : landingScale)
+                .position(x: center.x + pose.shake, y: center.y)
+        }
+    }
+
+    private var landingScale: Double {
+        guard let ripple, (0..<0.25).contains(ripple.age) else { return 1 }
+        let k = ripple.age / 0.25
+        return 1 - 0.14 * sin(2 * .pi * k) * (1 - k) * (1 - k)
+    }
+
+    private var trail: some View {
+        Canvas { context, _ in
+            let dots = pose.trail
+            guard let head = dots.first, let tail = dots.last else { return }
+            context.translateBy(x: center.x - pose.tip.x, y: center.y - pose.tip.y)
+            // Offset both sides of the path along its local normal.
+            var left = [CGPoint](), right = [CGPoint]()
+            for i in dots.indices {
+                let a = dots[max(0, i - 1)].point
+                let b = dots[min(dots.count - 1, i + 1)].point
+                let dx = b.x - a.x, dy = b.y - a.y
+                let r = dots[i].size / (2 * max(0.001, hypot(dx, dy)))
+                let p = dots[i].point
+                left.append(CGPoint(x: p.x - dy * r, y: p.y + dx * r))
+                right.append(CGPoint(x: p.x + dy * r, y: p.y - dx * r))
+            }
+            var ribbon = Path()
+            ribbon.addLines(left + right.reversed())
+            ribbon.closeSubpath()
+            let fade = Gradient(colors: [Theme.Palette.canopy.opacity(head.alpha), Theme.Palette.canopy.opacity(0)])
+            context.fill(ribbon, with: .linearGradient(fade, startPoint: head.point, endPoint: tail.point))
+        }
     }
 }
 
