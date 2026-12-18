@@ -407,13 +407,15 @@ def test_local_observe_uses_capture_settings(monkeypatch):
         session = Session(cfg)
         async with create_connected_server_and_client_session(build(session)) as client:
             result = await client.call_tool("freefall_observe", {})
-        assert not result.isError
+            assert not result.isError
+            assert session.capture is not None
+            assert session.capture.fps == cfg.fps
+            assert session.capture.jpeg_quality == cfg.jpeg_quality
+            assert session.capture.gate.threshold == cfg.change_threshold
+            assert session.capture.gate.heartbeat_s == cfg.heartbeat_s
+        assert session.capture is None
         with Image.open(BytesIO(b64decode(result.content[1].data))) as image:
             assert image.size == (64, 48)
-        assert session.capture.fps == cfg.fps
-        assert session.capture.jpeg_quality == cfg.jpeg_quality
-        assert session.capture.gate.threshold == cfg.change_threshold
-        assert session.capture.gate.heartbeat_s == cfg.heartbeat_s
 
     asyncio.run(run())
 
