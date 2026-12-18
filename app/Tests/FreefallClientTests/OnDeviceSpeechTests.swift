@@ -101,6 +101,19 @@ final class FakeRecognizer: OnDeviceRecognizer {
         s.endAudio()
     }
 
+    @Test func cancellingWakeDiscardsBothRecordingsWithoutSubmittingOrDisablingInput() {
+        let (s, sent, _) = session(FakeRecognizer())
+        s.beginTalk()
+        s.sendAudio(PCMChunker.littleEndian([7]), seq: 1)
+        #expect(!s.talkPCM.isEmpty)
+        s.discardTalk(notify: true)
+        #expect(s.talkPCM.isEmpty && !s.stopped)
+        #expect(sent().map(\.type) == [EventType.inputNack])
+        #expect(sent().first?.data["scope"]?.string == "user-input")
+        s.sendAudio(PCMChunker.littleEndian([8]), seq: 2)
+        #expect(s.talkPCM.isEmpty)
+    }
+
     func waitFor(_ done: () -> Bool) async throws {
         for _ in 0..<200 where !done() { try await Task.sleep(nanoseconds: 5_000_000) }
     }

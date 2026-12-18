@@ -208,6 +208,23 @@ freefall run --voice-file hola.wav --stt whisper-local --stt-language es   # voi
 freefall replay runs/                                                  # timing table of the last run
 ```
 
+### Voice activation on Mac
+
+Build the optional version from the repository root. The first build downloads a pinned [sherpa-onnx keyword spotter](https://k2-fsa.github.io/sherpa/onnx/kws/index.html) and a small [Zipformer model](https://k2-fsa.github.io/sherpa/onnx/kws/pretrained_models/index.html). The regular build leaves these out.
+
+```bash
+make app-wake
+open app/build/Freefall.app
+```
+
+1. Leave **Live** off. In **Settings > Voice**, turn on **Listen for a wake phrase** and allow microphone access. Voice activation is off by default.
+2. Say **“Hop, open Safari”** and pause. The companion shows when Freefall is listening. About 640 ms of silence ends the request. Saying “Hop” alone times out after about three seconds. A request still going at 30 seconds is cancelled.
+3. To change the phrase, turn detection off, enter one to four English words, then turn it back on. **“Hey Freefall”** is more distinctive than “Hop”. Anyone nearby or audio playing on the Mac can trigger it. The phrase does not identify the speaker.
+
+While Freefall is running and connected, the detector keeps the microphone open, so macOS shows its microphone indicator. Quiet audio skips model inference, but keeping the microphone open still uses power. Detection runs on the Mac. A rolling 400 ms audio buffer helps keep the first word of your request and can include the end of the wake phrase. Once speech follows a match, Freefall sends the request through the same speech-to-text service as push to talk. Choose a local speech model in **Settings > Voice** to keep request audio on this Mac. Your usual screen and text sharing settings still apply.
+
+Push to talk and Live take over the microphone while in use. Locking the Mac or putting it to sleep pauses detection. After pressing Stop, use the talk shortcut to resume. You can turn detection off from the menu bar. To start Freefall when you sign in, enable **Open Freefall at login** in Settings.
+
 ### Voice that stays on your Mac
 
 `--stt whisper-local` (in the app: Settings > Voice > "Voice stays on this Mac") turns speech into text on a Whisper server on this Mac. Freefall sends the audio only to a literal loopback address (127.0.0.1 or ::1), never follows a redirect, ignores proxy settings for this call and sends no key. Live mode is refused while it is on, because Live streams the microphone to its model. The text of your request still goes to the model you picked. No model is bundled; install the server once (tested with whisper.cpp v1.9.5, commit `d1be6fde11ac6e0407606b4e42fe72d34add8037`):
@@ -295,7 +312,7 @@ The on-device Canary model uses this setting for English (`en`), French (`fr`), 
 |---|---|
 | Screen Recording | frames for the model |
 | Accessibility | pressing buttons, focusing fields and inserting text; posting input; noticing when you touch the mouse or keyboard |
-| Microphone | push to talk, open only while the talk shortcut (⌃Space by default) is held |
+| Microphone | While you hold the talk shortcut (⌃Space by default), while Live is on, or while optional voice activation is listening |
 | Input Monitoring | only if macOS refuses the listen-only input tap without it |
 
 If screen capture cannot start, the overlay says why. Check Screen Recording for Freefall under System Settings > Privacy & Security; after granting it, quit and reopen Freefall, since macOS applies the permission only to a new launch. In Private mode, select an app and keep its window visible on the current desktop, then reconnect. Private mode never falls back to sharing your whole display.
@@ -342,6 +359,13 @@ Swift tests run offline (no capture, no microphone, no posted input; one test st
 
 ```bash
 cd app && ./scripts/test.sh                # use this rather than plain `swift test` with only the Command Line Tools
+```
+
+To include the real wake model, run these commands from the repository root. The preparation step downloads the verified artifacts if needed. For an optional offline replay, set `FREEFALL_WAKE_PCM` to the absolute path of a raw 24 kHz mono PCM16 little-endian clip with one “Hop”, a request and at least a second of trailing silence.
+
+```bash
+app/scripts/prepare-wake.sh
+FREEFALL_WAKE=1 app/scripts/test.sh --filter '[Ww]ake'
 ```
 
 ## Use it from other agents (MCP)
@@ -504,15 +528,15 @@ The Windows and Linux previews do the same in the terminal. A run with `--text` 
 | What | Whole screen (default) | Private mode (one app) |
 |---|---|---|
 | Screen frames | Every window on the display you use | That app's windows only, the rest black |
-| Voice | While you hold the talk shortcut (⌃Space by default), or always while Live is on | Same |
+| Voice | While you hold the talk shortcut, for speech after an optional wake phrase, or continuously while Live is on | Same |
 | Accessibility text | The app being acted on; never password fields | That app only; never password fields |
 
 | Who gets it | What | How often |
 |---|---|---|
 | Your model (OpenRouter, OpenAI, Anthropic, Google, DeepSeek) | Newest frame, task, accessibility text, your notes for the app in use | Once per planning turn |
 | Live model (Google by default, or OpenAI) | Voice and screen | While Live is on: about 1 frame a second while you talk |
-| DeepSeek, if it is your model, no OpenAI key is saved and no speech model on this Mac is selected | Push-to-talk audio | Per push to talk |
-| OpenAI, if its key is saved | Push-to-talk audio, unless a speech model on this Mac is selected; the action and frame for the safety check | Per push to talk; per click or typed text |
+| DeepSeek, if it is your model, no OpenAI key is saved and no speech model on this Mac is selected | Push-to-talk or wake-activated audio | Per spoken request |
+| OpenAI, if its key is saved | Push-to-talk or wake-activated audio unless a speech model on this Mac is selected, plus the action and frame for the safety check | Per spoken request, click or typed text |
 
 A local model keeps it all on your Mac. Settings > Privacy switches between the whole screen and Private mode.
 
@@ -545,7 +569,7 @@ ollama = "http://127.0.0.1:12345/v1"
 
 Replace the example URL with your gateway URL; for a gateway on another host, use HTTPS. The key goes only to that address, and `openai-compatible:<model>` keeps its own `OPENAI_COMPATIBLE_API_KEY`. To read the key from another variable, name it under `[keys]`, for example `ollama = "OPENAI_COMPATIBLE_API_KEY"`. The brain Freefall.app starts gets only the keys saved in the app, which has no Ollama key field yet: use a brain you start yourself and turn off "Start the brain automatically" in Settings > Brain.
 
-**What leaves my Mac?** Your whole screen while Freefall runs (or one app's windows in Private mode), your voice while you hold the talk shortcut (⌃Space by default) or while Live is on, and the text of the app you are using, sent to the providers you picked. See [What leaves your computer](#what-leaves-your-computer). There is no telemetry. Pick a local model if nothing should leave the machine.
+**What leaves my Mac?** Your chosen providers receive your screen (or one app's windows in Private mode) and the text of the app you are using. Cloud speech services receive voice during push to talk, after an optional wake phrase, or while Live is on. Wake detection itself runs locally. See [What leaves your computer](#what-leaves-your-computer). There is no telemetry. Pick local models for both speech and actions if nothing should leave the machine.
 
 **Will it take over my mouse?** Only in Drive mode, which you have to allow in Settings. Dry-run posts nothing, and Background acts in your apps while your pointer stays put. Esc twice stops everything in every mode.
 

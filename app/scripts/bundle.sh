@@ -98,6 +98,7 @@ sign() {
   if [ -n "$SIGN_KC" ]; then codesign --keychain "$SIGN_KC" "$@"; else codesign "$@"; fi
 }
 
+if [ "${FREEFALL_WAKE:-0}" = 1 ]; then scripts/prepare-wake.sh; fi
 echo "==> swift build -c $CONFIG (FreefallApp, FixtureApp, freefall-client)"
 swift build -c "$CONFIG" --product FreefallApp
 swift build -c "$CONFIG" --product FixtureApp
@@ -118,6 +119,7 @@ make_app() {
     # The benchmark's model picks (best overall, best value, best local per
     # provider), read by the app for its defaults and the Models page.
     cp ../src/freefall/model_picks.json "$app/Contents/Resources/model_picks.json"
+    if [ "${FREEFALL_WAKE:-0}" = 1 ]; then cp -R .build/wake/Wake "$app/Contents/Resources/"; fi
   fi
   printf 'APPL????' > "$app/Contents/PkgInfo"
   if [ -n "$SIGN_ID" ]; then

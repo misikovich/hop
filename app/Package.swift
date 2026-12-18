@@ -5,6 +5,21 @@ import Foundation
 import PackageDescription
 
 let v5: [SwiftSetting] = [.swiftLanguageMode(.v5)]
+// `make app-wake` prepares a pinned, static SDK. Ordinary builds and tests
+// remain offline and have no dependency on the keyword spotter.
+let withWake = ProcessInfo.processInfo.environment["FREEFALL_WAKE"] == "1"
+let wakeDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent(".build/wake").path
+let wakeSettings: [SwiftSetting] = withWake ? [.define("FREEFALL_WAKE"), .unsafeFlags(["-I", wakeDir + "/include"])] : []
+let wakeLink: [LinkerSetting] = withWake ? [
+    .unsafeFlags(["-L", wakeDir + "/lib"]),
+    .linkedLibrary("sherpa-onnx-c-api"), .linkedLibrary("sherpa-onnx-core"),
+    .linkedLibrary("kaldi-native-fbank-core"), .linkedLibrary("kissfft-float"),
+    .linkedLibrary("sherpa-onnx-kaldifst-core"), .linkedLibrary("sherpa-onnx-fst"),
+    .linkedLibrary("kaldi-decoder-core"), .linkedLibrary("kaldi-hmm-gmm-core"), .linkedLibrary("kaldi-native-io-core"),
+    .linkedLibrary("sherpa-onnx-fstfar"), .linkedLibrary("sherpa-onnx-fstlookahead"), .linkedLibrary("sherpa-onnx-fstngram"),
+    .linkedLibrary("utf8proc"), .linkedLibrary("ssentencepiece_core"), .linkedLibrary("onnxruntime"), .linkedLibrary("c++"),
+    .linkedFramework("Accelerate"), .linkedFramework("CoreML"),
+] : []
 
 // With Command Line Tools only, swift-testing's Testing.framework lives outside
 // the default search path. Add it only when xcode-select points at Command Line
@@ -69,12 +84,12 @@ let package = Package(
         .executableTarget(
             name: "FreefallApp",
             dependencies: ["FreefallCore", "FreefallClient"],
-            swiftSettings: v5,
-            linkerSettings: [.linkedFramework("Carbon"), .linkedFramework("Security")]
+            swiftSettings: v5 + wakeSettings,
+            linkerSettings: [.linkedFramework("Carbon"), .linkedFramework("Security")] + wakeLink
         ),
         .executableTarget(name: "freefall-client", dependencies: ["FreefallCore", "FreefallClient"], swiftSettings: v5),
         .executableTarget(name: "FixtureApp", swiftSettings: v5),
-        .testTarget(name: "FreefallAppTests", dependencies: ["FreefallApp"], swiftSettings: testSwift, linkerSettings: testLink),
+        .testTarget(name: "FreefallAppTests", dependencies: ["FreefallApp"], swiftSettings: testSwift + wakeSettings, linkerSettings: testLink + wakeLink),
         .testTarget(name: "FreefallCoreTests", dependencies: ["FreefallCore"], swiftSettings: testSwift, linkerSettings: testLink),
         .testTarget(
             name: "FreefallClientTests", dependencies: ["FreefallCore", "FreefallClient"],

@@ -446,8 +446,11 @@ struct SettingsView: View {
                     }
                 }
                 LabeledContent("Format") { Text("24 kHz mono, 40 ms chunks").font(T.mono).foregroundStyle(P.ink2) }
-                Text("The microphone opens while you hold the talk keys, and stays open while Live is on. A chosen microphone that is unplugged falls back to the system default.")
+                Text("Push to talk opens the microphone while you hold the keys. Live and voice activation keep it open. An unplugged microphone falls back to the system default.")
                     .font(T.callout).foregroundStyle(P.ink2)
+            }
+            if WakeModel.directory != nil {
+                VoiceActivationSection(state: state)
             }
             Section(header: FormHeader("Speech to text")) {
                 Toggle(isOn: Binding(get: { state.voiceLocal }, set: { on in state.setVoiceLocal(on) })) {
@@ -649,6 +652,38 @@ struct SettingsView: View {
                 }
                 Text(DiagnosticReport.contents).font(T.callout).foregroundStyle(P.ink2)
             }
+        }
+    }
+}
+
+private struct VoiceActivationSection: View {
+    @ObservedObject var state: AppState
+
+    var body: some View {
+        Section(header: FormHeader("Voice activation")) {
+            Toggle("Listen for a wake phrase", isOn: Binding(get: { state.wakeEnabled }, set: state.setWake))
+            TextField("Wake phrase", text: $state.wakePhrase, prompt: Text("Hop"))
+                .disabled(state.wakeEnabled)
+            Group {
+                switch state.wakeStatus {
+                case .off:
+                    Text("Choose one to four English words. Try “Hey Freefall” for fewer accidental activations.")
+                case .starting:
+                    Text("Starting on this Mac…")
+                case .paused:
+                    Text("Paused. Finish Live or push to talk, or reconnect. After Stop, use the talk shortcut to resume.")
+                case .armed:
+                    Label("Listening locally for “\(state.wakePhrase)”", systemImage: "waveform")
+                        .foregroundStyle(P.canopy)
+                case .listening:
+                    Label("Listening for your request…", systemImage: "mic.fill").foregroundStyle(P.canopy)
+                case .failed(let message):
+                    Text(message + " Switch off to edit, then switch on to retry.").foregroundStyle(P.cutaway)
+                }
+            }
+            .font(T.callout).foregroundStyle(P.ink2)
+            Text("Detection runs on this Mac. After a match, your speech goes to your usual speech service and a pause submits it. Nearby voices can trigger requests too. Live takes over the microphone while it’s on.")
+                .font(T.callout).foregroundStyle(P.ink2)
         }
     }
 }

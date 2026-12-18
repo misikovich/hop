@@ -198,6 +198,9 @@ extension String {
 
 /// Plays the live agent's voice (PCM16 24 kHz mono chunks) as it streams in.
 public final class VoicePlayer {
+    private let playbackLock = NSLock()
+    private var pending = 0
+    public var hasPendingAudio: Bool { playbackLock.withLock { pending > 0 } }
     let engine = AVAudioEngine()
     let node = AVAudioPlayerNode()
     let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
@@ -222,7 +225,11 @@ public final class VoicePlayer {
             node.play()
             started = true
         }
-        node.scheduleBuffer(buf)
+        playbackLock.withLock { pending += 1 }
+        node.scheduleBuffer(buf, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+            guard let self else { return }
+            self.playbackLock.withLock { self.pending -= 1 }
+        }
     }
 
     /// Barge-in: drop whatever is still queued.

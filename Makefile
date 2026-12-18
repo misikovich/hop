@@ -5,6 +5,7 @@ CLI := $(PY) -m freefall.cli
 .PHONY: app app-debug app-stable app-adhoc forget-signing brain-only open brain doctor demo dmg dmg-check test test-python test-swift clean help
 
 help:
+	@echo "make app-wake    build the Mac app with offline wake phrase detection"
 	@echo "make app         Python brain + Freefall.app in one go (scripts/install.sh), signed with a"
 	@echo "                 stable identity so rebuilds keep macOS permissions (the build says which)"
 	@echo "make app-debug   same, with a faster debug build of the app"
@@ -28,6 +29,10 @@ help:
 
 app:
 	FREEFALL_SIGNING=stable scripts/install.sh
+
+.PHONY: app-wake
+app-wake:
+	FREEFALL_WAKE=1 FREEFALL_SIGNING=stable scripts/install.sh
 
 app-debug:
 	FREEFALL_SIGNING=stable scripts/install.sh --debug

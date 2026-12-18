@@ -55,9 +55,9 @@ public struct PCMChunker {
         pending += samples
         var out: [Data] = []
         while pending.count >= samplesPerChunk {
-            let chunk = pending.prefix(samplesPerChunk)
+            let chunk = pending.withUnsafeBytes { Data($0.prefix(samplesPerChunk * 2)) }
             pending.removeFirst(samplesPerChunk)
-            out.append(Self.littleEndian(Array(chunk)))
+            out.append(chunk)
         }
         return out
     }
@@ -69,13 +69,8 @@ public struct PCMChunker {
     }
 
     public static func littleEndian(_ s: [Int16]) -> Data {
-        var d = Data(capacity: s.count * 2)
-        for v in s {
-            let u = UInt16(bitPattern: v)
-            d.append(UInt8(u & 0xFF))
-            d.append(UInt8(u >> 8))
-        }
-        return d
+        // Both supported Mac architectures are little endian.
+        s.withUnsafeBytes { Data($0) }
     }
 }
 
@@ -145,7 +140,8 @@ public protocol MicrophoneStreaming: AnyObject {
 }
 
 /// Microphone -> 24 kHz mono PCM16 chunks. Starting it opens the mic (and may
-/// prompt for permission); nothing starts it until the user holds the talk key.
+/// prompt for permission). Push to talk, Live and optional wake detection
+/// take turns owning this one stream.
 public final class MicStreamer: MicrophoneStreaming {
     let engine = AVAudioEngine()
     var converter: PCMConverter?

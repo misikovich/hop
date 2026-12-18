@@ -10,10 +10,15 @@ import Foundation
 /// `stop()` silences either engine at once (talk shortcut, Esc).
 public protocol SpeechEngine: AnyObject {
     var name: String { get }
+    var isSpeaking: Bool { get }
     /// Queue one line; lines play in order.
     func speak(_ text: String)
     /// Stop now and drop everything queued.
     func stop()
+}
+
+public extension SpeechEngine {
+    var isSpeaking: Bool { false }
 }
 
 /// What the user picked in Settings > Voice.
@@ -59,6 +64,7 @@ public enum Speech {
 // MARK: - On-device
 
 public final class SystemSpeech: SpeechEngine {
+    public var isSpeaking: Bool { synth.isSpeaking }
     public let name = "system"
     let synth = AVSpeechSynthesizer()
     let voice: AVSpeechSynthesisVoice?
@@ -107,6 +113,9 @@ public protocol PCMSink: AnyObject {
 extension VoicePlayer: PCMSink {}
 
 public final class OpenAISpeech: SpeechEngine {
+    public var isSpeaking: Bool {
+        lock.withLock { worker != nil } || (sink as? VoicePlayer)?.hasPendingAudio == true || fallback?.isSpeaking == true
+    }
     public let name = "openai"
     public static let endpoint = URL(string: "https://api.openai.com/v1/audio/speech")!
     public static let model = "gpt-4o-mini-tts"

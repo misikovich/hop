@@ -93,6 +93,7 @@ public struct GuideMark: Equatable, Sendable {
 
 /// What the UI (or freefall-client) hears about. All callbacks run on the main queue.
 public struct SessionEvents {
+    public var inputStopped: () -> Void = {}
     public var log: (String) -> Void = { _ in }
     public var connected: (SessionCreated) -> Void = { _ in }
     public var disconnected: (String) -> Void = { _ in }
@@ -324,6 +325,7 @@ public final class ClientSession {
     public func close() {
         stopped = true
         closed = true
+        events.inputStopped()
         connection.onEvent = nil
         connection.onOpen = nil
         connection.onClose = nil
@@ -689,6 +691,16 @@ public final class ClientSession {
     /// Push to talk pressed (not Live, which streams continuously).
     public func beginTalk() {
         talk.begin(keeping: config.onDeviceSpeech != nil)
+    }
+
+    /// Drop a partly streamed recording without submitting it. The brain's
+    /// interrupt discards its PCM and early transcription. Only a deliberate
+    /// emergency stop should latch the local kill switch.
+    public func discardTalk(notify: Bool) {
+        talk.begin(keeping: false)
+        if notify && !stopped {
+            send(EventType.inputNack, InputNack(scope: .userInput, cmdIDs: [], released: []))
+        }
     }
 
     /// Push to talk released. Carries the pointer at that moment, so a spoken
@@ -1515,6 +1527,7 @@ public final class ClientSession {
         case .killAll:
             halt(nack: .escape)
             stopped = true
+            events.inputStopped()
             overlay?.model.set(state: .paused, text: "Stopped")
         }
     }
@@ -1522,6 +1535,7 @@ public final class ClientSession {
     public func userStop() {
         stopped = true
         halt(nack: .escape)
+        events.inputStopped()
     }
 
     /// Cancel pending work, release held input, tell the brain.

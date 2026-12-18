@@ -35,7 +35,7 @@
 	<key>NSScreenCaptureUsageDescription</key>
 	<string>Freefall looks at your screen so it can see what you ask about and check its own work.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Freefall listens while you hold the talk key so you can ask for things with your voice.</string>
+	<string>Freefall uses the microphone for push to talk, Live, and optional on-device wake phrase detection.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>When your speech setting cannot transcribe a push to talk, Freefall uses Apple's speech recognition on this Mac. Nothing is sent for it.</string>
 	<key>NSAppleEventsUsageDescription</key>

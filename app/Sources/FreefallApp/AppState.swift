@@ -154,9 +154,8 @@ final class AppState: ObservableObject {
                 session = nil
                 status = .off
                 cancelFirstLook("Stopped: the mode changed.")
-                // Live sends no request that would reconnect: without a new
-                // session its open mic would stream to nothing.
-                if live { connect() }
+                // Both continuous microphone modes need a connected session.
+                if live || wakeEnabled { connect() }
             }
         }
     }
@@ -310,6 +309,10 @@ final class AppState: ObservableObject {
                 shortcutsChanged?()
             }
             if companion.memoryEnabled != oldValue.memoryEnabled { sendMemory() }
+            if companion.microphoneUID != oldValue.microphoneUID, wakeEnabled {
+                suspendWake()
+                armWake()
+            }
         }
     }
     /// Set by the app delegate: re-register the global shortcuts.
@@ -354,6 +357,12 @@ final class AppState: ObservableObject {
     @Published var tasks: [TaskRecord] = []
     @Published var draft = ""
     @Published var listening = false
+    @Published var wakeEnabled = false
+    @Published var wakePhrase = "Hop"
+    @Published var wakeStatus = WakeStatus.off
+    var wakeRun: WakeRun?
+    var wakeBlocked = Set<String>()
+    var wakeFactory: (String) throws -> WakeDetecting = WakeModel.open
     @Published var live = false
     @Published var liveDetail: String?
     /// The model that transcribes on this Mac (LocalSpeechModel id); "" = in the cloud.
@@ -472,6 +481,8 @@ final class AppState: ObservableObject {
         self.microphones = microphones
         self.mic = mic
         let d = store
+        wakePhrase = d.string(forKey: "wakePhrase") ?? "Hop"
+        wakeEnabled = d.bool(forKey: "wakeEnabled") && WakeModel.directory != nil
         // Not ⌃Space on a Mac where macOS switches the input source on it: the
         // default, and a saved ⌃Space once (the popover says so). Sample and
         // self-test settings keep the plain default.
@@ -871,6 +882,7 @@ final class AppState: ObservableObject {
 
     /// A key or the model changed: restart the brain we started so it picks them up.
     func brainSettingsChanged() {
+        if wakeEnabled { suspendWake() }
         // Before the consent (a brain left from the first look), never connect:
         // connect() would ask for the disclosure, and accepting it would start
         // a capturing session before the permissions page. Stop the brain; the
@@ -1030,6 +1042,11 @@ final class AppState: ObservableObject {
             } else if self.live {
                 self.endLive(notify: false)
             }
+            self.armWake()
+        }
+        s.events.inputStopped = { [weak self, weak s] in
+            guard let self, let s, self.session === s else { return }
+            self.suspendWake(cancel: false)
         }
         s.events.disconnected = { [weak self, weak s] why in
             // A session we closed on purpose (reconnect, demo) reports late; ignore it.
@@ -1038,6 +1055,7 @@ final class AppState: ObservableObject {
             // a session refused before it opened (Drive without Input
             // Monitoring) would only fail again.
             let lost = self.status == .connected || self.reconnectAttempt > 0
+            self.suspendWake(cancel: false)
             self.status = .unreachable(why)
             self.failPending(why)
             if self.live { self.endLive(notify: false) }
@@ -1088,7 +1106,9 @@ final class AppState: ObservableObject {
             return  // the draft stays, so the request can be sent again once it is fixed
         }
         if let session, status == .connected, disclosureAccepted {
+            if wakeStatus == .listening { suspendWake() }
             session.sendText(t, replay: replay)  // also resumes input after a stop
+            armWake()
         } else {
             // Sent once the session is up (the brain may take a few seconds to start).
             pendingText.append(PendingText(text: t, replay: replay))
@@ -1366,12 +1386,14 @@ final class AppState: ObservableObject {
             showDisclosure()
             return
         }
-        if listening { stopListening() }
+        if listening && wakeStatus != .listening { stopListening() }
+        suspendWake()
         mic.deviceID = chosenMicrophone
         beginAudioCapture(requiresLive: true)
         do { try mic.start() } catch {
             endAudioCapture()
             overlay.model.showError("Microphone unavailable")
+            armWake()
             return
         }
         live = true
@@ -1389,18 +1411,20 @@ final class AppState: ObservableObject {
         if notify { session?.stopLive() }
         overlay.model.setMicLevel(0)
         overlay.model.set(state: .idle)
+        armWake()
     }
 
     /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
     func startListening() {
         session?.stopSpeaking()  // the talk shortcut silences Freefall at once
-        guard !listening, !live else { return }
+        guard !live, !listening || wakeStatus == .listening else { return }
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
         // A denied microphone records silence: say so instead of showing Listening.
         if let problem = checkReadiness(for: .spoken) {
             notify(CompanionNotice(short: problem.short, full: problem.full), state: .error)
             return
         }
+        suspendWake()
         if session == nil || status != .connected { connect() }
         session?.resumeInput()
         mic.deviceID = chosenMicrophone
@@ -1413,16 +1437,22 @@ final class AppState: ObservableObject {
         } catch {
             endAudioCapture()
             overlay.model.showError("Microphone unavailable")
+            armWake()
         }
     }
 
     func stopListening() {
         guard listening, !live else { return }
+        if wakeStatus == .listening {
+            finishWake()
+            return
+        }
         mic.stop()
         endAudioCapture()
         listening = false
         session?.endAudio()
         overlay.model.set(state: .thinking)
+        armWake()
     }
 
     // MARK: - Companion: microphone, answer, memory

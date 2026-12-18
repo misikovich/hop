@@ -347,3 +347,149 @@ private func runOverlayErrorReset(_ state: AppState) {
     #expect(state.overlay.model.state == .waiting && state.overlay.model.confirm != nil)
     state.endLive(notify: false)
 }
+
+// MARK: - Opt-in voice activation. No microphone, network or real model.
+
+private final class WakeOnce: WakeDetecting {
+    private var fired = false
+    func feed(_ block: Data) -> TimeInterval? {
+        guard !fired else { return nil }
+        fired = true
+        return 0
+    }
+    func reset() {}
+}
+
+@MainActor
+private func wakeTestState(_ mic: FakeMic) throws -> AppState {
+    let state = watchState(mic)
+    state.wire(try #require(state.session))
+    state.wakeFactory = { _ in WakeOnce() }
+    return state
+}
+
+@MainActor
+private func waitForWake(_ state: AppState, _ status: WakeStatus) async throws {
+    for _ in 0..<100 where state.wakeStatus != status { try await Task.sleep(for: .milliseconds(10)) }
+    try #require(state.wakeStatus == status)
+}
+
+@MainActor @Test func wakeStreamOnlyForwardsTheRequestAndClosesItOnce() async throws {
+    let mic = FakeMic(), state = try wakeTestState(mic)
+    let connection = try #require(state.session?.connection)
+    #expect(!state.wakeEnabled && mic.starts == 0)
+    state.setWake(true)
+    defer { state.setWake(false) }
+    try await waitForWake(state, .armed)
+    let speech = Data(repeating: 13, count: 1920)
+    mic.emit(speech)
+    try await waitForWake(state, .listening)
+    #expect(state.listening && connection.sentFrames == 0 && connection.sentEvents == 0)
+    for _ in 0..<4 { mic.emit(speech) }
+    for _ in 0..<16 {
+        mic.emit(Data(repeating: 0, count: 1920))
+        try await Task.sleep(for: .milliseconds(2))
+    }
+    try await waitForWake(state, .armed)
+    #expect(!state.listening && connection.sentFrames == 20 && connection.sentEvents == 1)
+    #expect(mic.starts == 1 && mic.stops == 0)
+}
+
+@MainActor @Test func wakePausesOnLockAndDoesNotOverrideStopOrPermissionDenial() async throws {
+    let mic = FakeMic(), state = try wakeTestState(mic)
+    let connection = try #require(state.session?.connection)
+    state.setWake(true)
+    defer { state.setWake(false) }
+    try await waitForWake(state, .armed)
+    let late = mic.onChunk
+    state.blockWake("lock", true)
+    #expect(state.wakeStatus == .paused && mic.stops == 1)
+    late?(Data(repeating: 13, count: 1920))
+    state.blockWake("sleep", true)
+    state.blockWake("lock", false)
+    #expect(state.wakeStatus == .paused && mic.starts == 1)
+    state.blockWake("sleep", false)
+    try await waitForWake(state, .armed)
+    #expect(connection.sentFrames == 0 && connection.sentEvents == 0)
+    state.stop()
+    state.armWake()
+    #expect(mic.stops == 2 && state.wakeStatus == .paused)
+    state.session?.resumeInput()
+    state.readPermissions = { .init(screenRecording: true, accessibility: true, microphone: .denied) }
+    state.armWake()
+    #expect(mic.starts == 2 && state.wakeRun == nil)
+}
+
+@MainActor @Test func wakeSharesTheMicWithTalkAndLive() async throws {
+    let mic = FakeMic(), state = try wakeTestState(mic)
+    state.setWake(true)
+    try await waitForWake(state, .armed)
+    state.startListening()
+    #expect(state.listening && state.wakeStatus == .paused && mic.starts == 2 && mic.stops == 1)
+    state.stopListening()
+    try await waitForWake(state, .armed)
+    state.setLive(true)
+    #expect(state.live && state.wakeStatus == .paused && mic.starts == 4 && mic.stops == 3)
+    state.setLive(false)
+    try await waitForWake(state, .armed)
+    state.setWake(false)
+    #expect(mic.starts == 5 && mic.stops == 5)
+}
+
+@MainActor @Test func wakeNeverStartsDuringSelfTestOrWithoutDisclosure() throws {
+    let mic = FakeMic(), state = try wakeTestState(mic)
+    state.quietSessions = true
+    state.setWake(true)
+    #expect(state.wakeRun == nil)
+    state.quietSessions = false
+    state.consent = Disclosure.Consent(accepted: [])
+    state.armWake()
+    #expect(state.wakeRun == nil && mic.starts == 0)
+    state.setWake(false)
+}
+
+@MainActor @Test(arguments: [false, true])
+func wakeCannotAnswerOrDismissAConfirmation(alreadyStreaming: Bool) async throws {
+    let mic = FakeMic(), state = try wakeTestState(mic)
+    state.setWake(true)
+    defer { state.setWake(false) }
+    try await waitForWake(state, .armed)
+    let speech = Data(repeating: 13, count: 1920)
+    mic.emit(speech)
+    try await waitForWake(state, .listening)
+    if alreadyStreaming {
+        for _ in 0..<4 { mic.emit(speech) }
+        for _ in 0..<100 where state.session?.connection.sentFrames != 4 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(state.session?.connection.sentFrames == 4)
+    }
+    state.overlay.model.requestConfirm(id: "c1", summary: "Send the email", countdown: 30)
+    for _ in 0..<4 { mic.emit(speech) }
+    try await waitForWake(state, .armed)
+    #expect(state.overlay.model.confirm != nil && state.overlay.model.state == .waiting)
+    #expect(state.session?.connection.sentFrames == (alreadyStreaming ? 4 : 0))
+    #expect(state.session?.connection.sentEvents == (alreadyStreaming ? 1 : 0))
+}
+
+@MainActor @Test func wakeCancelsPartialSpeechOnLockAndRearmsOnUnlock() async throws {
+    let mic = FakeMic(), state = try wakeTestState(mic)
+    let session = try #require(state.session)
+    state.setWake(true)
+    defer { state.setWake(false) }
+    try await waitForWake(state, .armed)
+    let speech = Data(repeating: 13, count: 1920)
+    mic.emit(speech)
+    try await waitForWake(state, .listening)
+    for _ in 0..<4 { mic.emit(speech) }
+    for _ in 0..<100 where session.connection.sentFrames < 4 { try await Task.sleep(for: .milliseconds(10)) }
+    try #require(session.connection.sentFrames == 4)
+    let stale = mic.onChunk
+    state.blockWake("lock", true)
+    #expect(!state.listening && !session.stopped && session.connection.sentEvents == 1)
+    state.blockWake("lock", false)
+    try await waitForWake(state, .armed)
+    for _ in 0..<5 { stale?(speech) }
+    #expect(session.connection.sentFrames == 4)
+    #expect(state.wakeStatus == .armed)
+}

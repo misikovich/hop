@@ -40,7 +40,19 @@ struct PopoverView: View {
                 routineOffer(offer).padding(.horizontal, 14).padding(.bottom, 10)
             }
             askField.padding(.horizontal, 14)
-            talkHint.padding(.horizontal, 14).padding(.top, 6)
+            if state.wakeStatus == .armed || state.wakeStatus == .listening {
+                HStack(spacing: 6) {
+                    Image(systemName: "waveform").foregroundStyle(P.canopy)
+                    Text(state.wakeStatus == .armed ? "Listening locally for “\(state.wakePhrase)”" : "Listening for your request…")
+                        .font(T.caption).foregroundStyle(P.ink2).lineLimit(1)
+                    Spacer(minLength: 4)
+                    Button("Turn off") { state.setWake(false) }.buttonStyle(LinkButton())
+                        .accessibilityLabel("Turn off voice activation")
+                }
+                .padding(.horizontal, 14).padding(.top, 6)
+            } else {
+                talkHint.padding(.horizontal, 14).padding(.top, 6)
+            }
             if let note = state.talkMovedNote ?? state.shortcutNote {
                 shortcutNotice(note, dismissable: state.talkMovedNote != nil).padding(.horizontal, 14).padding(.top, 6)
             }

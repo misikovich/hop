@@ -29,6 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// The command box as a floating window, when the menu-bar icon cannot hold the popover.
     var commandPanel: NSPanel?
     private var indicatorObserver: AnyCancellable?
+    private var wakeObservers = Set<AnyCancellable>()
     /// Built-in updates (design: src/freefall/update.py): nothing is asked until the user clicks
     /// "Check for Updates…" or turns on the daily check.
     var updates: UpdateController?
@@ -91,7 +92,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         state.overlay.model.followPointer = state.followCursor
         state.overlay.show()
         indicatorObserver = state.$status.combineLatest(state.$live, state.$captureMode, state.$privateApp)
-            .combineLatest(state.$label, state.$listening)
+            .combineLatest(state.$label, state.$listening, state.$wakeStatus)
             .sink { [weak self] _ in
                 // Published emits before the properties are set.
                 DispatchQueue.main.async { self?.refreshIndicator() }
@@ -102,6 +103,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
 
         state.runOnboarding = { [weak self] in self?.rerunOnboarding() }
+        watchWakeAvailability()
         state.shortcutsChanged = { [weak self] in self?.registerShortcuts() }
         registerShortcuts()
         state.recordStatus()  // what `freefall-client doctor` reports for this app, not for a terminal
@@ -319,7 +321,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             : (held ? SystemShortcuts.note(talk) : nil)
     }
 
+    private func watchWakeAvailability() {
+        let workspace = NSWorkspace.shared.notificationCenter
+        let distributed = DistributedNotificationCenter.default()
+        func observe(_ center: NotificationCenter, _ name: Notification.Name, _ reason: String, _ blocked: Bool) {
+            center.publisher(for: name).receive(on: DispatchQueue.main).sink { [weak self] _ in
+                self?.state.blockWake(reason, blocked)
+            }.store(in: &wakeObservers)
+        }
+        observe(workspace, NSWorkspace.willSleepNotification, "sleep", true)
+        observe(workspace, NSWorkspace.didWakeNotification, "sleep", false)
+        observe(workspace, NSWorkspace.sessionDidResignActiveNotification, "session", true)
+        observe(workspace, NSWorkspace.sessionDidBecomeActiveNotification, "session", false)
+        observe(distributed, .init("com.apple.screenIsLocked"), "lock", true)
+        observe(distributed, .init("com.apple.screenIsUnlocked"), "lock", false)
+    }
+
     func applicationWillTerminate(_ n: Notification) {
+        state.suspendWake(cancel: false)
         state.session?.close()
         state.cancelChatGPTSignIn?()  // a `codex login` still waiting stops with the app
         state.brain.stop()  // only stops a brain this app started
@@ -338,8 +357,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             item.length = NSStatusItem.variableLength
             b.imagePosition = .imageLeading
             b.title = " " + state.menuBarTitle
-            b.toolTip = "\(state.sendingText). Hold \(state.companion.talk.display) to talk."
-            b.setAccessibilityLabel("Freefall\(word). \(state.sendingText)")
+            let wake = state.wakeStatus == .armed ? " Listening locally for “\(state.wakePhrase)”." : ""
+            b.toolTip = "\(state.sendingText).\(wake) Hold \(state.companion.talk.display) to talk."
+            b.setAccessibilityLabel("Freefall\(word). \(state.sendingText)\(wake)")
         } else {
             item.length = NSStatusItem.squareLength
             b.title = ""
