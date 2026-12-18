@@ -62,8 +62,8 @@ public struct BuddySheetView: View {
     public init() {}
     let states: [(BuddyState, String, String)] = [
         (.idle, "Idle", "Follows your cursor"),
-        (.listening, "Listening", "Rings follow your voice"),
-        (.thinking, "Thinking", "A light shimmer"),
+        (.listening, "Listening", "Pulses with your voice"),
+        (.thinking, "Thinking", "A spinning arc"),
         (.working, "Working", "Flies, leaves a trail"),
         (.paused, "Paused", "Amber and still"),
         (.error, "Can't find Search", "One shake, plain words"),

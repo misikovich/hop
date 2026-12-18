@@ -890,12 +890,61 @@ import Testing
         #expect(abs(end.point.x - 700) < 0.01 && abs(end.point.y - 500) < 0.01)
         let mid = f.pose(at: f.duration / 2)
         #expect(mid.point.y < 500)
-        #expect(abs(mid.scale - 1.12) < 0.01)
-        #expect(abs(mid.tilt) <= Theme.Buddy.maxTilt)
+        let launch = f.pose(at: 0.08 * f.duration)
+        #expect(abs(launch.scale - 1.12) < 0.01)
+        #expect(mid.scale > 1 && mid.scale < launch.scale)
+        #expect(launch.tilt < 0 && mid.tilt > 0)  // already descending by half time
         #expect(!f.trail(at: f.duration / 2).isEmpty)
         #expect(f.trail(at: f.duration + 0.1).isEmpty)
         // also arcs up when flying right-to-left
         #expect(Flight.plan(from: t, to: s, at: 0).control.y < 500)
+    }
+
+    @Test func flightAcceleratesBrieflyThenSlowsAllTheWayToTheTarget() {
+        let f = Flight.plan(from: .zero, to: CGPoint(x: 220, y: 0), at: 3)
+        let frames = (0...100).map { f.pose(at: f.startTime + f.duration * Double($0) / 100).point }
+        let steps = zip(frames, frames.dropFirst()).map { a, b in hypot(b.x - a.x, b.y - a.y) }
+        // Measure screen-space movement, including the curvature of the flight.
+        #expect(steps[0] < steps[3] && steps[3] < steps[7])
+        #expect(steps[7] > steps[10])
+        for i in 10..<steps.count {
+            #expect(steps[i] > 0 && steps[i] < steps[i - 1])
+        }
+        #expect((0.78...0.85).contains(frames[50].x / f.end.x))
+        #expect(frames.last == f.end)
+    }
+
+    @Test func cursorMotionFollowsTravelAndSettlesAtTheHotspot() throws {
+        let start = CGPoint(x: 20, y: 50)
+        let end = CGPoint(x: 20, y: 4050)
+        let flight = Flight.plan(from: start, to: end, at: 0)
+        let mid = flight.pose(at: flight.duration / 2)
+        #expect(mid.tilt < 90 && mid.tilt > 85)  // returning rightward from the leftward arc
+        let trail = flight.trail(at: flight.duration / 2)
+        let head = try #require(trail.first)
+        let tail = try #require(trail.last)
+        #expect(head.0 == mid.point)
+        #expect(tail.0.y < head.0.y && head.0.y - tail.0.y <= Theme.Buddy.trailLength + 0.01)
+        #expect(tail.1 == 0 && tail.2 == 0)
+        let landed = flight.pose(at: flight.duration)
+        #expect(landed.point == end && landed.scale == 1 && landed.tilt == 0)
+        let stationary = Flight.plan(from: end, to: end, at: 0)
+        #expect(stationary.pose(at: stationary.duration / 2).scale == 1)
+        #expect(stationary.trail(at: stationary.duration / 2).isEmpty)
+    }
+
+    @Test func cursorFollowSettlesWithoutOvershoot() {
+        let m = BuddyModel()
+        let start = m.pose.tip
+        let pointer = CGPoint(x: start.x + 300 - Theme.Buddy.restOffset.width, y: start.y - Theme.Buddy.restOffset.height)
+        for i in 0..<60 {
+            let previous = m.pose.tip
+            m.advance(pointer: pointer, now: 1 + Double(i) / 60)
+            #expect(m.pose.tip.x >= previous.x && m.pose.tip.x <= start.x + 300)
+            #expect(m.pose.tip.y == start.y)
+        }
+        #expect(abs(m.pose.tip.x - start.x - 300) < 0.01)
+        #expect(abs(m.pose.scale - 1) < 0.001)
     }
 
     @Test func labelsMapToBuddyStates() {

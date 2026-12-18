@@ -38,6 +38,7 @@ public enum Theme {
             switch s {
             case .waiting, .paused: return [Palette.hold.opacity(0.85), Palette.hold, Palette.holdDeep]
             case .error: return [Palette.cutaway.opacity(0.85), Palette.cutaway, Palette.cutaway]
+            case .done: return [Palette.landed, Palette.landed, dynamic(0x11835A, 0x1FA971)]
             default: return [Palette.canopyHi, Palette.canopy, Palette.canopyDeep]
             }
         }
@@ -91,8 +92,7 @@ public enum Theme {
 
     public enum Buddy {
         public static let size: CGFloat = 28
-        public static let tip = CGPoint(x: 3, y: 3)
-        public static let tipToCenter = CGSize(width: 13, height: 13)
+        public static let diameter: CGFloat = 20
         public static let restOffset = CGSize(width: 24, height: 20)
         public static let breathPeriod: Double = 3.6
         public static func flightDuration(_ d: CGFloat) -> Double { min(max(Double(d) / 900, 0.55), 1.2) / speed.factor }
@@ -105,8 +105,8 @@ public enum Theme {
         nonisolated(unsafe) public static var speed: Speed = .normal
         public static func arcLift(_ d: CGFloat) -> CGFloat { min(d * 0.22, 110) }
         public static let trailSamples = 12
-        public static let trailStep: Double = 0.022
-        public static let maxTilt: Double = 40
+        public static let trailDuration: Double = 0.065
+        public static let trailLength: CGFloat = 76
         public static let pillGap: CGFloat = 22
     }
 
@@ -116,7 +116,7 @@ public enum Theme {
     }
 }
 
-/// What the Drop shows. One mapping from protocol labels, in one place.
+/// What the companion shows. One mapping from protocol labels, in one place.
 public enum BuddyState: String, CaseIterable, Sendable {
     case idle, listening, thinking, working, waiting, paused, error, done
 

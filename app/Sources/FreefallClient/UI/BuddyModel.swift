@@ -9,6 +9,7 @@ import SwiftUI
 /// 60 Hz by `OverlayController`; views read `pose` and the published fields.
 public final class BuddyModel: ObservableObject {
     public struct Pose: Equatable {
+        /// The cursor hot spot, at the center of the disk.
         public var tip: CGPoint = .zero
         public var tilt: Double = 0
         public var scale: Double = 1
@@ -16,6 +17,19 @@ public final class BuddyModel: ObservableObject {
         public var trail: [TrailDot] = []
         public var shake: CGFloat = 0
         public var time: Double = 0
+
+        mutating func apply(_ flight: Flight, at time: Double) {
+            (tip, tilt, scale) = flight.pose(at: time)
+            trail = flight.trail(at: time).enumerated().map {
+                TrailDot(id: $0.offset, point: $0.element.0, size: $0.element.1, alpha: $0.element.2)
+            }
+        }
+
+        mutating func resetMotion() {
+            tilt = 0
+            scale = 1
+            trail = []
+        }
     }
 
     public struct TrailDot: Equatable, Identifiable {
@@ -269,9 +283,7 @@ public final class BuddyModel: ObservableObject {
         holdUntil = nil
         let home = CGPoint(x: pointer.x + Theme.Buddy.restOffset.width, y: pointer.y + Theme.Buddy.restOffset.height)
         var p = pose
-        p.trail = []
-        p.tilt = 0
-        p.scale = 1
+        p.resetMotion()
         if Theme.Motion.reduce {
             p.tip = home
             flight = nil
@@ -282,13 +294,15 @@ public final class BuddyModel: ObservableObject {
         flightRipples = false
     }
 
-    /// Fly the tip to a global point; `then` runs 50 ms after landing (the click).
+    /// Fly the cursor to a global point; `then` runs 50 ms after landing (the click).
     public func fly(to target: CGPoint, then: (() -> Void)? = nil) {
         let t = Self.now
         holdUntil = nil
         previewing = false
         flightRipples = true
+        velocity = .zero
         if Theme.Motion.reduce {
+            pose.resetMotion()
             pose.tip = target
             flight = nil
             if let then { landing.append((t + 0.15, then)) }
@@ -314,7 +328,7 @@ public final class BuddyModel: ObservableObject {
 
     var tracePath: (points: [CGPoint], start: Double, duration: Double)?
 
-    /// Async variant for the executor: returns once the Drop has landed.
+    /// Async variant for the executor: returns once the cursor has landed.
     public func flyAndLand(to target: CGPoint) async {
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
             DispatchQueue.main.async { self.fly(to: target) { c.resume() } }
@@ -330,6 +344,7 @@ public final class BuddyModel: ObservableObject {
         lastAdvance = t
         var p = pose
         p.time = t
+        p.resetMotion()
         // mic level: 40 ms attack, 180 ms release
         let tau = rawLevel > micLevel ? 0.04 : 0.18
         let lv = micLevel + (rawLevel - micLevel) * (1 - exp(-dt / tau))
@@ -339,32 +354,33 @@ public final class BuddyModel: ObservableObject {
             flight = nil  // landed on the pen's start
             let done = t >= tr.start + tr.duration
             p.tip = (done ? tr.points.last : Polyline.point(tr.points, at: (t - tr.start) / max(tr.duration, 0.01))) ?? p.tip
-            p.trail = []
-            p.tilt = 0
-            p.scale = 1
             if done { tracePath = nil }
         } else if let f = flight {
-            let pz = f.pose(at: t)
-            p.tip = pz.point
-            p.tilt = pz.tilt
-            p.scale = pz.scale
-            p.trail = f.trail(at: t).enumerated().map { TrailDot(id: $0.offset, point: $0.element.0, size: $0.element.1, alpha: $0.element.2) }
+            p.apply(f, at: t)
             if f.finished(at: t) {
                 flight = nil
-                p.trail = []
-                p.tilt = 0
-                p.scale = 1
-                if flightRipples { clickRipple(at: f.end) }
+                if flightRipples { ripple = (f.end, t) }
             }
         } else if followPointer && state != .working && state != .waiting && !(holdUntil.map { t < $0 } ?? false) {
-            // Critically-damped-ish spring toward pointer + rest offset.
             let target = CGPoint(x: pointer.x + Theme.Buddy.restOffset.width, y: pointer.y + Theme.Buddy.restOffset.height)
-            let k = 120.0, damp = 2 * sqrt(k) * 0.72
-            let ax = k * (target.x - p.tip.x) - damp * velocity.x
-            let ay = k * (target.y - p.tip.y) - damp * velocity.y
-            velocity = CGPoint(x: velocity.x + ax * dt, y: velocity.y + ay * dt)
-            p.tip = CGPoint(x: p.tip.x + velocity.x * dt, y: p.tip.y + velocity.y * dt)
-            p.trail = []
+            if Theme.Motion.reduce {
+                p.tip = target
+                velocity = .zero
+            } else {
+                // Exact critically damped spring step. Keep the same feel across missed frames.
+                let omega = 26.0
+                let decay = exp(-omega * dt)
+                func follow(_ x: CGFloat, _ v: CGFloat, _ goal: CGFloat) -> (CGFloat, CGFloat) {
+                    let offset = x - goal
+                    let step = (v + omega * offset) * dt
+                    return (goal + (offset + step) * decay, (v - omega * step) * decay)
+                }
+                (p.tip.x, velocity.x) = follow(p.tip.x, velocity.x, target.x)
+                (p.tip.y, velocity.y) = follow(p.tip.y, velocity.y, target.y)
+                (p.tilt, p.scale) = Flight.stretch(velocity: velocity)
+            }
+        } else {
+            velocity = .zero
         }
         // landing callbacks
         if !landing.isEmpty {
