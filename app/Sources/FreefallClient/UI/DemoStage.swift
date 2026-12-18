@@ -62,8 +62,8 @@ public struct BuddySheetView: View {
     public init() {}
     let states: [(BuddyState, String, String)] = [
         (.idle, "Idle", "Follows your cursor"),
-        (.listening, "Listening", "Pulses with your voice"),
-        (.thinking, "Thinking", "A spinning arc"),
+        (.listening, "Listening", "Moves with your voice"),
+        (.thinking, "Thinking", "Floats and blinks"),
         (.working, "Working", "Flies, leaves a trail"),
         (.paused, "Paused", "Amber and still"),
         (.error, "Can't find Search", "One shake, plain words"),
@@ -79,11 +79,12 @@ public struct BuddySheetView: View {
                         ZStack {
                             Theme.Palette.surfaceSunken
                             VStack(spacing: 14) {
-                                BuddyView(state: s.0, micLevel: 0.45 + 0.35 * sin(t * 5), time: t, breath: 0)
+                                let level = 0.45 + 0.35 * sin(t * 5)
+                                BuddyView(state: s.0, micLevel: level, time: t)
                                     .scaleEffect(1.6)
                                     .frame(width: 48, height: 48)
                                 if s.0 != .idle {
-                                    LabelPill(state: s.0, text: s.1, time: t, onStop: {})
+                                    LabelPill(state: s.0, text: s.1, time: t, micLevel: level, onStop: {})
                                 } else {
                                     Color.clear.frame(height: 26)
                                 }

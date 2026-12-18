@@ -17,6 +17,8 @@ public final class BuddyModel: ObservableObject {
         public var trail: [TrailDot] = []
         public var shake: CGFloat = 0
         public var time: Double = 0
+        var cloud: CloudMotion?
+        var inCommandBox = false
 
         mutating func apply(_ flight: Flight, at time: Double) {
             (tip, tilt, scale) = flight.pose(at: time)
@@ -118,6 +120,9 @@ public final class BuddyModel: ObservableObject {
     }
 
     public var followPointer = true
+    /// The command box can outlive its window being visible.
+    weak var commandCloud: NSView?
+    private var cloudStart: Double?
     /// Global frame of the visible pill (for click routing), set by the view.
     public var pillRect: CGRect?
     public var onStop: (() -> Void)?
@@ -407,6 +412,19 @@ public final class BuddyModel: ObservableObject {
         if let h = holdUntil, t >= h { holdUntil = nil; velocity = .zero }
         if let r = ripple, t - r.time > 0.6 { ripple = nil }
         if let b = burstStart, t - b > 0.7 { burstStart = nil }
+        // Keep the precise cursor for actions, including safety previews and
+        // Guide marks that may arrive while the label still says Thinking.
+        let pointing = flight != nil || previewing || holdUntil != nil || tracePath != nil
+        p.inCommandBox = !pointing && commandCloud?.window?.isVisible == true
+        if visible, state.showsCloud, !pointing, !p.inCommandBox {
+            let start = cloudStart ?? t
+            cloudStart = start
+            let look = CGSize(width: pointer.x - p.tip.x, height: pointer.y - p.tip.y)
+            p.cloud = CloudMotion(age: t - start, pointer: look, reduce: Theme.Motion.reduce)
+        } else {
+            cloudStart = nil
+            p.cloud = nil
+        }
         pose = p
     }
 }

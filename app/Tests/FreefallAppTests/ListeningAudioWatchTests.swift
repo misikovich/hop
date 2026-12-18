@@ -385,6 +385,7 @@ private func waitForWake(_ state: AppState, _ status: WakeStatus) async throws {
     mic.emit(speech)
     try await waitForWake(state, .listening)
     #expect(state.listening && connection.sentFrames == 0 && connection.sentEvents == 0)
+    #expect(state.overlay.model.state == .listening)
     for _ in 0..<4 { mic.emit(speech) }
     for _ in 0..<16 {
         mic.emit(Data(repeating: 0, count: 1920))

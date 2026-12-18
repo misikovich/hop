@@ -19,6 +19,10 @@ public struct DropShape: Shape {
     }
 }
 
+extension BuddyState {
+    var showsCloud: Bool { self == .listening || self == .thinking }
+}
+
 /// The center of the disk is the action point, even during breathing and flight.
 public struct BuddyView: View {
     public let state: BuddyState
@@ -26,8 +30,16 @@ public struct BuddyView: View {
     public var time: Double
     public var breath: Double
     public var burst: Double?
+    private let cloud: CloudMotion?
 
     public init(state: BuddyState, micLevel: Double = 0, time: Double = 0, breath: Double = 0, burst: Double? = nil) {
+        // Standalone previews have no pointer or active flight.
+        let cloud = state.showsCloud ? CloudMotion(age: time + 1, pointer: .zero, reduce: Theme.Motion.reduce) : nil
+        self.init(state: state, micLevel: micLevel, time: time, breath: breath, burst: burst, cloud: cloud)
+    }
+
+    fileprivate init(state: BuddyState, micLevel: Double, time: Double, breath: Double, burst: Double?, cloud: CloudMotion?) {
+        self.cloud = cloud
         self.state = state
         self.micLevel = micLevel
         self.time = time
@@ -35,11 +47,19 @@ public struct BuddyView: View {
         self.burst = burst
     }
 
-    public var body: some View {
+    @ViewBuilder public var body: some View {
+        if let cloud {
+            CloudBuddy(size: 36, motion: cloud, voice: state == .listening ? micLevel : 0)
+        } else {
+            disk
+        }
+    }
+
+    private var disk: some View {
         let reduce = Theme.Motion.reduce
         let contrast = Theme.Accessibility.increaseContrast
         let diameter = Theme.Buddy.diameter
-        ZStack {
+        return ZStack {
             if state == .listening {
                 Circle().fill(state.dot.opacity(0.12 + micLevel * 0.12))
                     .overlay(Circle().stroke(state.dot.opacity(0.4), lineWidth: 1))
@@ -106,7 +126,7 @@ struct CursorLayer: View {
 
     var body: some View {
         let reduce = Theme.Motion.reduce
-        let stretch = reduce ? 1 : pose.scale
+        let stretch = reduce || pose.cloud != nil ? 1 : pose.scale
         let angle = stretch == 1 ? 0 : pose.tilt
         ZStack {
             if !reduce, !pose.trail.isEmpty {
@@ -120,7 +140,7 @@ struct CursorLayer: View {
                     .opacity(0.6 * (1 - k) * (1 - k))
                     .position(ripple.point)
             }
-            BuddyView(state: state, micLevel: micLevel, time: pose.time, breath: pose.breath, burst: burst)
+            BuddyView(state: state, micLevel: micLevel, time: pose.time, breath: pose.breath, burst: burst, cloud: pose.cloud)
                 // Rotate into the travel axis and back to keep symbols upright.
                 .rotationEffect(.degrees(-angle))
                 .scaleEffect(x: stretch, y: 1 / stretch)
@@ -161,24 +181,38 @@ struct CursorLayer: View {
     }
 }
 
-/// Capsule under the buddy: state dot, word, stop button.
+/// Capsule under the buddy with its status and stop button.
 public struct LabelPill: View {
     public let state: BuddyState
     public let text: String
     public var time: Double = 0
+    public var micLevel: Double
     public var onStop: () -> Void
 
-    public init(state: BuddyState, text: String, time: Double = 0, onStop: @escaping () -> Void) {
+    public init(state: BuddyState, text: String, time: Double = 0, micLevel: Double = 0, onStop: @escaping () -> Void) {
         self.state = state
         self.text = text
         self.time = time
+        self.micLevel = micLevel
         self.onStop = onStop
     }
 
     public var body: some View {
         HStack(spacing: 7) {
-            Circle().fill(state.dot).frame(width: 6, height: 6)
-                .opacity(state == .listening ? 0.55 + 0.45 * cos(2 * .pi * time / 1.2) : 1)
+            if state == .listening {
+                let amplitude = Theme.Motion.reduce ? 3 : 1 + 3 * micLevel
+                HStack(spacing: 1.5) {
+                    ForEach(0..<5, id: \.self) { i in
+                        let peak = CGFloat(3 - abs(2 - i))
+                        Capsule().fill(Theme.Palette.cloudAccent)
+                            .frame(width: 1.8, height: 2 + peak * amplitude)
+                    }
+                }
+            } else if state == .thinking {
+                Image(systemName: "sparkles").font(.system(size: 11)).foregroundStyle(Theme.Palette.cloudAccent)
+            } else {
+                Circle().fill(state.dot).frame(width: 6, height: 6)
+            }
             labelText
             Button(action: onStop) {
                 ZStack {
