@@ -26,7 +26,7 @@ struct PopoverView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header.padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 10)
+            header.padding(.horizontal, 14).padding(.top, state.showBuddy ? 16 : 12).padding(.bottom, 10)
             if let note = state.brainNote, state.status != .connected {
                 brainProblem(note).padding(.horizontal, 14).padding(.bottom, 10)
             }
@@ -135,7 +135,7 @@ struct PopoverView: View {
     /// What streams, and to whom, while connected.
     var sending: some View {
         HStack(spacing: 6) {
-            Circle().fill(P.canopy).frame(width: 6, height: 6)
+            Image(systemName: "display").font(.system(size: 11)).foregroundStyle(P.ink2)
             Text(state.sendingText).font(T.callout).foregroundStyle(P.ink2).lineLimit(2)
             Spacer(minLength: 0)
         }
@@ -144,19 +144,27 @@ struct PopoverView: View {
 
     var header: some View {
         HStack(spacing: 8) {
-            DropMark(size: 16)
-            Text("Freefall").font(T.headline).foregroundStyle(P.ink)
-            Spacer()
             HStack(spacing: 5) {
-                Circle().fill(statusText.1).frame(width: 6, height: 6)
-                Text(statusText.0).font(T.caption).foregroundStyle(P.ink2)
+                DropMark(size: 16)
+                Text("Freefall").font(T.headline).foregroundStyle(P.ink)
             }
-            .accessibilityElement(children: .combine)
-            Button(action: openSettings) {
-                Image(systemName: "gearshape").font(.system(size: 13)).foregroundStyle(P.ink2).frame(width: 24, height: 24)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if state.showBuddy {
+                CloudHopButton(model: state.overlay.model)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Settings")
+            HStack(spacing: 8) {
+                HStack(spacing: 5) {
+                    Circle().fill(statusText.1).frame(width: 6, height: 6)
+                    Text(statusText.0).font(T.caption).foregroundStyle(P.ink2)
+                }
+                .accessibilityElement(children: .combine)
+                Button(action: openSettings) {
+                    Image(systemName: "gearshape").font(.system(size: 13)).foregroundStyle(P.ink2).frame(width: 24, height: 24)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Settings")
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
         }
     }
 
@@ -164,10 +172,11 @@ struct PopoverView: View {
         HStack(spacing: 8) {
             Button { state.listening ? state.stopListening() : state.startListening() } label: {
                 ZStack {
-                    Circle().fill(state.listening ? P.canopy : Color.clear)
-                    Circle().stroke(state.listening ? Color.clear : P.canopy, lineWidth: 1.2)
-                    Image(systemName: "mic.fill").font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(state.listening ? .white : P.canopy)
+                    RoundedRectangle(cornerRadius: Theme.Radius.segment)
+                        .fill(P.cloudAccent.opacity(state.listening ? 1 : 0.12))
+                    Image(systemName: state.listening ? "waveform" : "mic.fill")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(state.listening ? P.surface : P.cloudAccent)
                 }
                 .frame(width: 28, height: 28)
             }
@@ -233,7 +242,7 @@ struct PopoverView: View {
     /// Live: always-on voice + screen session (README: Live mode).
     var liveToggle: some View {
         HStack(spacing: 8) {
-            Circle().fill(state.live ? P.canopy : P.ink3).frame(width: 6, height: 6)
+            Circle().fill(state.live ? P.cloudAccent : P.ink3).frame(width: 6, height: 6)
             VStack(alignment: .leading, spacing: 1) {
                 Text("Live").font(T.label).foregroundStyle(P.ink)
                 Text(state.live ? (state.liveDetail ?? "Listening and watching") : "Talk while it watches and acts")

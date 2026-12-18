@@ -93,17 +93,19 @@ struct OverlayRootView: View {
                     .allowsHitTesting(false)
             }
             if model.visible && onThisScreen {
-                BuddyView(state: model.state, micLevel: model.micLevel, time: pose.time, breath: pose.breath,
-                          burst: model.burstStart.map { pose.time - $0 })
-                    .scaleEffect(pose.scale, anchor: UnitPoint(x: 16 / 28, y: 16 / 28))
-                    .rotationEffect(.degrees(pose.tilt), anchor: UnitPoint(x: 16 / 28, y: 16 / 28))
-                    .position(x: tip.x - 3 + 14 + pose.shake, y: tip.y - 3 + 14)
-                    .allowsHitTesting(false)
+                // The idle cursor would otherwise paint over the open command box.
+                if !pose.inCommandBox || model.state != .idle || model.bubble != nil {
+                    BuddyView(model: model)
+                        .scaleEffect(pose.scale, anchor: UnitPoint(x: 16 / 28, y: 16 / 28))
+                        .rotationEffect(.degrees(pose.tilt), anchor: UnitPoint(x: 16 / 28, y: 16 / 28))
+                        .position(x: tip.x - 3 + 14 + pose.shake, y: tip.y - 3 + 14)
+                        .allowsHitTesting(false)
+                }
                 if let b = model.bubble {
-                    let flip = center.x + 24 + 240 > size.width
+                    let gap: CGFloat = pose.cloud == nil ? 16 : 23
+                    let flip = center.x + gap + 8 + 240 > size.width
                     let w: CGFloat = 264, h: CGFloat = 140
-                    // Tail tip sits 16 pt from the body centre (bubble edge 24 pt).
-                    let x = flip ? center.x - 16 - w / 2 : center.x + 16 + w / 2
+                    let x = flip ? center.x - gap - w / 2 : center.x + gap + w / 2
                     SpeechBubble(bubble: b, time: pose.time, tailOnLeft: !flip)
                         .frame(width: w, height: h, alignment: flip ? .trailing : .leading)
                         .position(x: x, y: center.y)
@@ -210,7 +212,7 @@ struct PillContent: View {
                             onApprove: { model.answerConfirm(true, source: $0) }, onCancel: { model.answerConfirm(false) })
                     .onHover { model.hoverConfirm($0) }
             } else if model.state != .idle && !model.labelText.isEmpty {
-                LabelPill(state: model.state, text: model.labelText, time: time, onStop: { model.onStop?() })
+                LabelPill(state: model.state, text: model.labelText, time: time, micLevel: model.micLevel, onStop: { model.onStop?() })
             }
         }
         .animation(Theme.Motion.snappy, value: model.state)

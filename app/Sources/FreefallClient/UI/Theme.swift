@@ -18,6 +18,7 @@ public enum Theme {
         public static let canopyDeep = dynamic(0xE34A1C, 0xF0582B)
         public static let canopySoft = dynamic(0xFF6233, 0xFF7246, la: 0.12, da: 0.16)
         public static let sky = dynamic(0x5E9BFF, 0x7EAFFF)
+        public static let cloudAccent = dynamic(0x5266B0, 0xB1C4FF)
         public static let hold = dynamic(0xF2A600, 0xFFBB2E)
         public static let holdDeep = dynamic(0xD48A00, 0xE8A010)
         public static let cutaway = dynamic(0xE3365A, 0xFF5577)
@@ -149,6 +150,7 @@ public enum BuddyState: String, CaseIterable, Sendable {
         case .waiting, .paused: return Theme.Palette.hold
         case .error: return Theme.Palette.cutaway
         case .done: return Theme.Palette.landed
+        case .listening, .thinking: return Theme.Palette.cloudAccent
         default: return Theme.Palette.canopy
         }
     }

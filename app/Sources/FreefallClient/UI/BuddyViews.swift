@@ -52,6 +52,16 @@ public struct BuddyView: View {
     public var time: Double = 0
     public var breath: Double = 0
     public var burst: Double? = nil  // seconds since a done burst started
+    let cloud: CloudMotion?
+
+    init(model: BuddyModel) {
+        state = model.state
+        micLevel = model.micLevel
+        time = model.pose.time
+        breath = model.pose.breath
+        burst = model.burstStart.map { model.pose.time - $0 }
+        cloud = model.pose.cloud
+    }
 
     public init(state: BuddyState, micLevel: Double = 0, time: Double = 0, breath: Double = 0, burst: Double? = nil) {
         self.state = state
@@ -59,35 +69,23 @@ public struct BuddyView: View {
         self.time = time
         self.breath = breath
         self.burst = burst
+        // Static previews and the demo sheet have no cursor or activation.
+        cloud = state.showsCloud ? CloudMotion(age: time + 1, pointer: .zero, reduce: Theme.Motion.reduce) : nil
     }
 
     var glow: (Color, CGFloat, CGFloat) {
         switch state {
         case .waiting, .paused: return (Theme.Palette.hold.opacity(0.45), 7, 4)
         case .error: return (Theme.Palette.cutaway.opacity(0.4), 6, 4)
+        case .listening: return (Theme.Palette.cloudAccent.opacity(0.35 + micLevel * 0.45), 6, 3)
         case .working: return (Theme.Palette.canopy.opacity(0.55), 10, 6)
         default: return (Theme.Palette.canopy.opacity(0.40), 6, 4)
         }
     }
 
     public var body: some View {
-        let reduce = Theme.Motion.reduce
+        let voice = state == .listening ? micLevel : 0
         ZStack {
-            if state == .listening {
-                let lv = micLevel
-                Circle().stroke(Theme.Palette.canopy, lineWidth: 1.6)
-                    .frame(width: 22, height: 22)
-                    .scaleEffect(reduce ? 1.3 : 1 + lv * 0.9)
-                    .opacity(reduce ? 0.2 + lv * 0.5 : 0.55)
-                    .position(x: 16, y: 16)
-                if !reduce {
-                    Circle().stroke(Theme.Palette.canopy, lineWidth: 1.2)
-                        .frame(width: 22, height: 22)
-                        .scaleEffect(1.3 + lv * 1.3)
-                        .opacity(0.22)
-                        .position(x: 16, y: 16)
-                }
-            }
             if let b = burst, b < 0.6 {
                 Circle().stroke(Theme.Palette.landed, lineWidth: 2)
                     .frame(width: 22, height: 22)
@@ -95,6 +93,24 @@ public struct BuddyView: View {
                     .opacity(0.5 * (1 - b / 0.6))
                     .position(x: 16, y: 16)
             }
+            if let cloud {
+                CloudBuddy(size: 36, motion: cloud, voice: voice)
+                    .position(x: 16, y: 16)
+            } else {
+                drop
+            }
+        }
+        .frame(width: 28, height: 28)
+        .compositingGroup()
+        .shadow(color: cloud == nil ? glow.0 : .clear, radius: glow.1, y: glow.2)
+        .scaleEffect(1 + 0.035 * breath, anchor: UnitPoint(x: 16 / 28, y: 16 / 28))
+        .offset(y: -1.5 * breath)
+        .animation(.easeInOut(duration: Theme.Duration.fast), value: state)
+        .accessibilityHidden(true)
+    }
+
+    private var drop: some View {
+        ZStack {
             // Two stacked fills so state colour crossfades instead of interpolating gradients.
             DropShape().fill(Theme.Gradient.body(for: .idle)).opacity(state.usesCanopy ? 1 : 0)
             DropShape().fill(Theme.Gradient.body(for: state)).opacity(state.usesCanopy ? 0 : 1)
@@ -109,17 +125,11 @@ public struct BuddyView: View {
             DropShape().stroke(.white.opacity(0.95), lineWidth: 1.6)
             BuddyGlyph(state: state)
         }
-        .frame(width: 28, height: 28)
-        .compositingGroup()
-        .shadow(color: glow.0, radius: glow.1, y: glow.2)
-        .scaleEffect(1 + 0.035 * breath, anchor: UnitPoint(x: 16 / 28, y: 16 / 28))
-        .offset(y: -1.5 * breath)
-        .animation(.easeInOut(duration: Theme.Duration.fast), value: state)
-        .accessibilityHidden(true)
     }
 }
 
 extension BuddyState {
+    var showsCloud: Bool { self == .listening || self == .thinking }
     var usesCanopy: Bool { !(self == .waiting || self == .paused || self == .error) }
 }
 
@@ -138,24 +148,38 @@ struct ShimmerBand: View {
     }
 }
 
-/// Capsule under the buddy: state dot, word, stop button.
+/// Capsule under the buddy with its status and stop button.
 public struct LabelPill: View {
     public let state: BuddyState
     public let text: String
     public var time: Double = 0
+    public var micLevel: Double
     public var onStop: () -> Void
 
-    public init(state: BuddyState, text: String, time: Double = 0, onStop: @escaping () -> Void) {
+    public init(state: BuddyState, text: String, time: Double = 0, micLevel: Double = 0, onStop: @escaping () -> Void) {
         self.state = state
         self.text = text
         self.time = time
+        self.micLevel = micLevel
         self.onStop = onStop
     }
 
     public var body: some View {
         HStack(spacing: 7) {
-            Circle().fill(state.dot).frame(width: 6, height: 6)
-                .opacity(state == .listening ? 0.55 + 0.45 * cos(2 * .pi * time / 1.2) : 1)
+            if state == .listening {
+                let amplitude = Theme.Motion.reduce ? 3 : 1 + 3 * micLevel
+                HStack(spacing: 1.5) {
+                    ForEach(0..<5, id: \.self) { i in
+                        let peak = CGFloat(3 - abs(2 - i))
+                        Capsule().fill(Theme.Palette.cloudAccent)
+                            .frame(width: 1.8, height: 2 + peak * amplitude)
+                    }
+                }
+            } else if state == .thinking {
+                Image(systemName: "sparkles").font(.system(size: 11)).foregroundStyle(Theme.Palette.cloudAccent)
+            } else {
+                Circle().fill(state.dot).frame(width: 6, height: 6)
+            }
             labelText
             Button(action: onStop) {
                 ZStack {
