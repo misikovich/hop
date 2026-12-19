@@ -29,7 +29,29 @@ enum Shots {
         let state = sample()
         let w: NSWindow
         switch name {
-        case "popover", "popover-demo":
+        case "popover", "popover-demo", "hop-ready", "hop-working":
+            if name == "hop-ready" || name == "hop-working" {
+                // Render the wake-enabled layout without starting the microphone.
+                state.wakeEnabled = true
+                state.wakeStatus = .armed
+                state.brainReportsVoiceLocal = true
+                state.tasks = Array(state.tasks.suffix(3))
+                let request = "Find my train tickets in Mail"
+                if name == "hop-ready" {
+                    state.label = .idle
+                    state.draft = request
+                } else {
+                    state.label = .working
+                    var task = TaskRecord(id: "10", title: request, state: "active",
+                                          started: Date().addingTimeInterval(-2), mode: "background")
+                    task.steps = [
+                        Step(id: "1", line: "open \"Mail\"", text: "Opened Mail", status: .done),
+                        Step(id: "2", line: "press cmd+option+f", text: "Focused the search field", status: .done),
+                        Step(id: "3", line: "type \"train tickets\"", text: "Searching for “train tickets”", status: .active),
+                    ]
+                    state.tasks.insert(task, at: 0)
+                }
+            }
             if name == "popover-demo" {  // the Demo model with a Codex CLI signed in
                 state.provider = "Demo"
                 state.model = "demo"

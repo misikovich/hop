@@ -1,12 +1,14 @@
-# Freefall
+# Freefall for Mac
 
-Freefall lets you control your Mac by voice or text. It can open apps, work in the background, or point out where to click.
-
-This fork of [Freefall](https://github.com/walidboulanouar/freefall) adds **Hop**, a cloud companion with optional wake-word activation. It also guards against duplicate tabs and lets you prioritize faster OpenRouter responses.
+Freefall is a menu bar assistant that uses an AI model to read your screen and work across apps. Say **“Hop, find my train tickets in Mail”** or type the request. In **Background** mode, Freefall can search Mail while you keep typing in another app. In **Guide** mode, it points out where to click and leaves the controls to you.
 
 <p align="center">
-  <img src="assets/hop-menu.png" width="218" alt="Hop showing a background task waiting for confirmation">
-  <img src="assets/task-history.png" width="610" alt="Task history showing each action and how long it took">
+  <img src="assets/hop-ready.png" width="392" alt="Hop ready in the menu bar with voice activation on and a request to find train tickets in Mail">
+  <img src="assets/hop-working.png" width="279" alt="Hop working in the background, showing the Mail search steps and Stop button">
 </p>
 
-[Guide](GUIDE.md) · [Privacy](GUIDE.md#what-leaves-your-computer) · [MIT license](LICENSE)
+## What this fork adds
+
+This fork of [Freefall](https://github.com/walidboulanouar/freefall) adds **Hop**, an animated cloud companion with optional on-device wake-word detection. It also opens links in the browser you name, guards against duplicate tabs during background tasks, and supports low-latency routing through OpenRouter.
+
+[Guide](GUIDE.md) · [What leaves your Mac](GUIDE.md#what-leaves-your-computer) · [MIT license](LICENSE)
