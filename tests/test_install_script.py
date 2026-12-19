@@ -22,7 +22,7 @@ if SCRIPT is None:
     pytest.skip("install.sh not present", allow_module_level=True)
 
 IS_MAC = sys.platform == "darwin" and shutil.which("hdiutil") is not None
-DMG = "Freefall-macOS.dmg"
+DMG = "Hop-macOS.dmg"
 APPIMAGE = "Freefall-linux-x86_64.AppImage"
 
 
@@ -63,11 +63,11 @@ def mounted(tmp_path: Path) -> bool:
 
 @pytest.fixture
 def mac_release(tmp_path):
-    """A release folder with a real DMG holding a tiny Freefall.app."""
+    """A release folder with a real DMG holding a tiny Hop.app."""
     if not IS_MAC:
         pytest.skip("needs macOS hdiutil")
     src = tmp_path / "dmgroot"
-    app = src / "Freefall.app" / "Contents"
+    app = src / "Hop.app" / "Contents"
     (app / "MacOS").mkdir(parents=True)
     (app / "Info.plist").write_bytes(
         plistlib.dumps(
@@ -146,22 +146,22 @@ def test_good_hash_installs_the_app(tmp_path, mac_release):
     dest = tmp_path / "Apps"
     r = run(tmp_path, mac_release, dest)
     assert r.returncode == 0, r.stdout + r.stderr
-    plist = dest / "Freefall.app" / "Contents" / "Info.plist"
+    plist = dest / "Hop.app" / "Contents" / "Info.plist"
     assert plistlib.loads(plist.read_bytes())["CFBundleVersion"] == "9.9"
-    assert os.access(dest / "Freefall.app" / "Contents" / "MacOS" / "Freefall", os.X_OK)
+    assert os.access(dest / "Hop.app" / "Contents" / "MacOS" / "Freefall", os.X_OK)
     assert "Checksum OK" in r.stdout
-    assert not (dest / ".Freefall.app.installing").exists()
+    assert not (dest / ".Hop.app.installing").exists()
     assert not mounted(tmp_path) and not leftovers(tmp_path)
 
 
 def test_good_hash_replaces_an_older_install(tmp_path, mac_release):
     write_sums(mac_release, {DMG: sha256(mac_release / DMG).upper()})  # case of the hex does not matter
     dest = tmp_path / "Apps"
-    (dest / "Freefall.app" / "old").mkdir(parents=True)
+    (dest / "Hop.app" / "old").mkdir(parents=True)
     r = run(tmp_path, mac_release, dest)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert not (dest / "Freefall.app" / "old").exists()
-    assert (dest / "Freefall.app" / "Contents" / "Info.plist").exists()
+    assert not (dest / "Hop.app" / "old").exists()
+    assert (dest / "Hop.app" / "Contents" / "Info.plist").exists()
 
 
 @pytest.mark.parametrize("sums", ["bad", "missing", "malformed"])
@@ -184,11 +184,11 @@ def test_bad_or_missing_hash_installs_nothing(tmp_path, mac_release, sums):
 def test_bad_hash_keeps_the_existing_install(tmp_path, mac_release):
     write_sums(mac_release, {DMG: "0" * 64})
     dest = tmp_path / "Apps"
-    keep = dest / "Freefall.app" / "keep"
+    keep = dest / "Hop.app" / "keep"
     keep.mkdir(parents=True)
     r = run(tmp_path, mac_release, dest)
     assert r.returncode != 0 and "checksum mismatch" in r.stderr
-    assert keep.exists() and sorted(p.name for p in dest.iterdir()) == ["Freefall.app"]
+    assert keep.exists() and sorted(p.name for p in dest.iterdir()) == ["Hop.app"]
 
 
 def test_missing_release_fails(tmp_path):

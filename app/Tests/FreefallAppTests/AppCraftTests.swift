@@ -6,7 +6,7 @@ import Testing
 @testable import FreefallApp
 
 private func makeIsolatedState(_ suiteName: String) throws -> (AppState, UserDefaults, URL) {
-    let suite = "ai.freefall.craft-tests.\(suiteName)"
+    let suite = "ai.hop.craft-tests.\(suiteName)"
     let store = try #require(UserDefaults(suiteName: suite))
     store.removePersistentDomain(forName: suite)
     let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("freefall-craft-\(UUID().uuidString)")
@@ -129,7 +129,7 @@ private func hasPixel(in rep: NSBitmapImageRep, region: ClosedRange<Int>, yRange
 @Test func historySelectionDeleteAndClearPersistCleanly() throws {
     let (state, store, dir) = try makeIsolatedState("history-delete")
     defer {
-        store.removePersistentDomain(forName: "ai.freefall.craft-tests.history-delete")
+        store.removePersistentDomain(forName: "ai.hop.craft-tests.history-delete")
         try? FileManager.default.removeItem(at: dir)
     }
     var savedCount = 0
@@ -158,7 +158,7 @@ private func hasPixel(in rep: NSBitmapImageRep, region: ClosedRange<Int>, yRange
 @Test func letModelSeeFreefallPropagatesLiveToOverlay() throws {
     let (state, store, dir) = try makeIsolatedState("privacy-live")
     defer {
-        store.removePersistentDomain(forName: "ai.freefall.craft-tests.privacy-live")
+        store.removePersistentDomain(forName: "ai.hop.craft-tests.privacy-live")
         try? FileManager.default.removeItem(at: dir)
     }
     #expect(!state.letModelSeeFreefall)
@@ -177,7 +177,7 @@ private func hasPixel(in rep: NSBitmapImageRep, region: ClosedRange<Int>, yRange
 @Test func earconsEnabledDefaultsTrueAndPersists() throws {
     let (state, store, dir) = try makeIsolatedState("earcons")
     defer {
-        store.removePersistentDomain(forName: "ai.freefall.craft-tests.earcons")
+        store.removePersistentDomain(forName: "ai.hop.craft-tests.earcons")
         try? FileManager.default.removeItem(at: dir)
     }
     #expect(state.earconsEnabled)
@@ -192,7 +192,7 @@ private func hasPixel(in rep: NSBitmapImageRep, region: ClosedRange<Int>, yRange
 @Test func reasoningEffortTogglesRemembersLevelAndPersists() throws {
     let (state, store, dir) = try makeIsolatedState("reasoning")
     defer {
-        store.removePersistentDomain(forName: "ai.freefall.craft-tests.reasoning")
+        store.removePersistentDomain(forName: "ai.hop.craft-tests.reasoning")
         try? FileManager.default.removeItem(at: dir)
     }
     #expect(state.reasoningEffort == .off)
@@ -224,7 +224,7 @@ private func hasPixel(in rep: NSBitmapImageRep, region: ClosedRange<Int>, yRange
 @Test func pendingTalkChunksCapsAt125FlushesOnConnectedAndClearsOnStop() throws {
     let (state, store, dir) = try makeIsolatedState("pending-audio")
     defer {
-        store.removePersistentDomain(forName: "ai.freefall.craft-tests.pending-audio")
+        store.removePersistentDomain(forName: "ai.hop.craft-tests.pending-audio")
         try? FileManager.default.removeItem(at: dir)
     }
     for i in 0..<150 {
@@ -256,7 +256,7 @@ private func hasPixel(in rep: NSBitmapImageRep, region: ClosedRange<Int>, yRange
 @Test func replayDryRunPreservesPreferredModeAndWakeTranscriptClearsOnSettle() throws {
     let (state, store, dir) = try makeIsolatedState("replay-wake")
     defer {
-        store.removePersistentDomain(forName: "ai.freefall.craft-tests.replay-wake")
+        store.removePersistentDomain(forName: "ai.hop.craft-tests.replay-wake")
         try? FileManager.default.removeItem(at: dir)
     }
     state.mode = .background

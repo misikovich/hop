@@ -66,7 +66,7 @@ HEARD_STOP = "refused: the user said stop; nothing runs until they ask again"
 TOOLS = [
     ToolSpec(
         "act",
-        'Run Freefall command lines in order (click @"target", type "text", press KEY, scroll, wait). Use @"description" or a find ref instead of coordinates.',
+        'Run Hop command lines in order (click @"target", type "text", press KEY, scroll, wait). Use @"description" or a find ref instead of coordinates.',
         {
             "type": "object",
             "properties": {
@@ -812,7 +812,7 @@ class LiveAgent:
             await asyncio.gather(job, return_exceptions=True)
         d = self.s.describe(self.s.tasks.get(task_id))
         note = (d.get("notes") or [""])[-1]
-        await self.backend.send_text(f"[Freefall note] Delegated task #{task_id} ended ({d['state']}): {note}"[:500])
+        await self.backend.send_text(f"[Hop note] Delegated task #{task_id} ended ({d['state']}): {note}"[:500])
 
     # ----------------------------------------------------------------- report
     def summary(self) -> dict[str, Any]:

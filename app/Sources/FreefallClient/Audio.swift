@@ -149,7 +149,7 @@ public final class MicStreamer: MicrophoneStreaming {
     let engine = AVAudioEngine()
     private let stateLock = NSLock()
     private let engineLock = NSRecursiveLock()
-    private let deliveryQueue = DispatchQueue(label: "ai.freefall.mic.delivery", qos: .userInitiated)
+    private let deliveryQueue = DispatchQueue(label: "ai.hop.mic.delivery", qos: .userInitiated)
     private var configObserver: NSObjectProtocol?
 
     private var _converter: PCMConverter?

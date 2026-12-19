@@ -772,6 +772,15 @@ _FREEFALL_AGENT = re.compile(
         \s+(?:run|serve|connect|mcp)\b""",
     re.I | re.X,
 )
+# This fork also installs the CLI as `hop`. Kept apart from _FREEFALL_AGENT,
+# which the Windows/Linux Rust gate mirrors pattern for pattern.
+_HOP_AGENT = re.compile(
+    rf"""(?:\A|(?<=[\s;&|(`'"{_BREAKS}]))
+        (?:(?:uvx|pipx\s+run|uv\s+(?:tool\s+)?run)\s+)?
+        (?:['"][^'"{_BREAKS}]*[\\/]|(?:[\w.~:%$-]*[\\/])*)hop(?:\.exe)?['"]?
+        \s+(?:run|serve|connect|mcp)\b""",
+    re.I | re.X,
+)
 _COMMAND_LEAD = frozenset(" \t'\"(`")  # skipped back over before a command start (with any \s)
 _COMMAND_END = re.compile(rf"[;&|`){_BREAKS}]")
 # Separators inside quotes (a task text "open Notes (or Pages); then") do not
@@ -812,7 +821,7 @@ def starts_freefall_agent(text: str) -> str | None:
     found = None
     for t in dict.fromkeys(_CONTINUATION.sub("", v) for v in (text, normalize_for_deny(text))):
         masked = _QUOTED.sub(lambda q: re.sub(r"[;&|`)]", " ", q.group()), t)
-        for m in _FREEFALL_AGENT.finditer(t):
+        for m in (*_FREEFALL_AGENT.finditer(t), *_HOP_AGENT.finditer(t)):
             end = _COMMAND_END.search(masked, m.end())
             args = t[m.end() : end.start() if end else len(t)]
             if at_command_position(t, m.start()) and _CHECKS_OFF.search(args):

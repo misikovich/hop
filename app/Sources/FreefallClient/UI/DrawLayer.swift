@@ -476,7 +476,7 @@ struct NoteCard: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 5) {
                 Image(systemName: icon ?? "text.bubble.fill").foregroundStyle(accent).font(.system(size: 11, weight: .semibold))
-                Text("Freefall").font(Theme.Typography.caption).foregroundStyle(Theme.Palette.ink2)
+                Text("Hop").font(Theme.Typography.caption).foregroundStyle(Theme.Palette.ink2)
                 Spacer(minLength: 8)
                 CardButton(title: nil, symbol: "xmark", help: "Dismiss the note", compact: true, action: onClose)
                     .opacity(hover ? 1 : 0)
@@ -494,7 +494,7 @@ struct NoteCard: View {
         .floatingSurface(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
         .onHover { hover = $0 }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Freefall note: \(text)")
+        .accessibilityLabel("Hop note: \(text)")
         .accessibilityAction(named: "Dismiss", onClose)
     }
 }
@@ -514,7 +514,7 @@ struct AnswerCard: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
                 Image(systemName: icon ?? "text.bubble.fill").foregroundStyle(accent).font(.system(size: 12, weight: .semibold))
-                Text("Freefall").font(Theme.Typography.caption).foregroundStyle(Theme.Palette.ink2)
+                Text("Hop").font(Theme.Typography.caption).foregroundStyle(Theme.Palette.ink2)
                 Spacer()
                 CardButton(title: copied ? "Copied" : "Copy", symbol: copied ? "checkmark" : "doc.on.doc", help: "Copy the answer") {
                     NSPasteboard.general.clearContents()
@@ -543,7 +543,7 @@ struct AnswerCard: View {
         // Belt and braces with attributed(): no URL ever opens from the card.
         .environment(\.openURL, OpenURLAction { _ in .discarded })
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Freefall's answer")
+        .accessibilityLabel("Hop's answer")
     }
 
     var blocks: some View {

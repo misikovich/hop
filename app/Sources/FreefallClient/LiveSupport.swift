@@ -259,7 +259,7 @@ extension String {
 /// Plays the live agent's voice (PCM16 24 kHz mono chunks) as it streams in.
 public final class VoicePlayer {
     private let playbackLock = NSLock()
-    private let audioQueue = DispatchQueue(label: "ai.freefall.voice.player", qos: .userInteractive)
+    private let audioQueue = DispatchQueue(label: "ai.hop.voice.player", qos: .userInteractive)
     private var pending = 0
     private var generation: UInt64 = 0
     private var configObserver: NSObjectProtocol?

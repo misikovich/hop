@@ -1,4 +1,4 @@
-# Freefall: one-word entry points. Everything stays inside this folder (.venv, app/build).
+# Hop: one-word entry points. Everything stays inside this folder (.venv, app/build).
 PY := .venv/bin/python
 CLI := $(PY) -m freefall.cli
 
@@ -7,16 +7,16 @@ CLI := $(PY) -m freefall.cli
 help:
 	@echo "make app-wake    build the Mac app with offline wake phrase detection"
 	@echo "make app-wake-debug  same, with a faster debug build of the app"
-	@echo "make app         Python brain + Freefall.app in one go (scripts/install.sh), signed with a"
+	@echo "make app         Python brain + Hop.app in one go (scripts/install.sh), signed with a"
 	@echo "                 stable identity so rebuilds keep macOS permissions (the build says which)"
 	@echo "make app-debug   same, with a faster debug build of the app"
 	@echo "make app-adhoc   same as make app, ad-hoc signed (permissions drop on each rebuild)"
 	@echo "make forget-signing  delete the local signing identity make app created (its own keychain)"
-	@echo "make open        open app/build/Freefall.app"
+	@echo "make open        open app/build/Hop.app"
 	@echo "make doctor      check permissions, keys and models, with fixes in plain words"
 	@echo "make demo        safe dry run in the terminal with the scripted demo model (no key)"
 	@echo "make brain       run the brain on ws://127.0.0.1:8765 (the app starts one by itself)"
-	@echo "make dmg         dist/Freefall.dmg with the brain inside (scripts/build_dmg.sh)"
+	@echo "make dmg         dist/Hop.dmg with the brain inside (scripts/build_dmg.sh)"
 	@echo "make dmg-check   mount it and prove the app runs its bundled brain (scripts/check_dmg.sh)"
 	@echo "make bench-speed end of speech to feedback, first action and written answer, offline (scripts/bench_speed.py)"
 	@echo "make bench-report  BENCHMARKS.md from the raw runs in benchmarks/ (scripts/bench_report.py)"
@@ -50,14 +50,14 @@ app-adhoc:
 # the permissions again after the next build.
 forget-signing:
 	-security delete-keychain "$(HOME)/Library/Keychains/freefall-signing.keychain-db"
-	rm -f "$(HOME)/Library/Application Support/Freefall/signing-keychain.pass"
+	rm -f "$(HOME)/Library/Application Support/Hop/signing-keychain.pass"
 	@echo "Removed the local signing identity. The next make app creates a new one, or use make app-adhoc."
 
 brain-only:
 	scripts/install.sh --brain
 
 open:
-	open app/build/Freefall.app
+	open app/build/Hop.app
 
 $(PY):
 	scripts/install.sh --brain

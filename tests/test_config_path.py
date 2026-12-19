@@ -46,7 +46,7 @@ def test_a_regular_config_file_still_loads(tmp_path):
 
 
 def test_the_default_paths_still_skip_what_is_not_a_file(tmp_path, monkeypatch):
-    # ~/.config/freefall/config.toml as a directory is ignored, not an error:
+    # ~/.config/hop/config.toml as a directory is ignored, not an error:
     # only an explicit --config is refused.
     monkeypatch.setenv("HOME", str(tmp_path))
     (tmp_path / ".config" / "freefall" / "config.toml").mkdir(parents=True)

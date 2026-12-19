@@ -10,7 +10,7 @@ enum WakeStatus: Equatable {
 /// One run owns one detector. All model work is off the audio and UI threads.
 /// The app checks run identity again on main before handling every event.
 final class WakeRun {
-    private let queue = DispatchQueue(label: "ai.freefall.wake", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "ai.hop.wake", qos: .userInitiated)
     private let capacity = DispatchSemaphore(value: 20)
     private var gate: WakeGate?
     private let lock = NSLock()
@@ -100,7 +100,7 @@ extension AppState {
         }
         state.retryAttempt += 1
         let attempt = state.retryAttempt
-        NSLog("Freefall wake route change; retry \(attempt)/3 in 0.8s")
+        NSLog("Hop wake route change; retry \(attempt)/3 in 0.8s")
         suspendWake(cancel: true, keepRetry: true)
         wakeStatus = .starting
         let work = DispatchWorkItem { [weak self] in
@@ -212,7 +212,7 @@ extension AppState {
             self.wakeLifecycle.retryWork = nil
             run.markActive()
             self.wakeStatus = .armed
-            NSLog("Freefall wake detector armed")
+            NSLog("Hop wake detector armed")
             run.timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self, weak run] _ in
                 guard let self, let run, self.wakeRun === run else { return }
                 self.updateTTSQuietWindow()
@@ -225,7 +225,7 @@ extension AppState {
     private func wakeFailed(_ problem: String) {
         suspendWake()
         wakeStatus = .failed(problem)
-        NSLog("Freefall wake detector failed")
+        NSLog("Hop wake detector failed")
     }
 
     func suspendWake(cancel: Bool = true, keepRetry: Bool = false) {
@@ -313,7 +313,7 @@ extension AppState {
             overlay.model.setMicLevel(level)
             session.sendAudio(data, seq: seq)
         case .overrun:
-            NSLog("Freefall wake detector overrun; resetting gate")
+            NSLog("Hop wake detector overrun; resetting gate")
             if wakeStatus == .listening {
                 finishWake(cancel: true)
             } else {

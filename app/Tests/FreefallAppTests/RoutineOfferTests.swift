@@ -6,7 +6,7 @@ import Testing
 @Suite struct RoutineOfferTests {
     @MainActor
     func makeState() -> (AppState, URL) {
-        let suite = "ai.freefall.app.routine-tests-\(UUID().uuidString)"
+        let suite = "ai.hop.app.routine-tests-\(UUID().uuidString)"
         let store = UserDefaults(suiteName: suite)!
         store.removePersistentDomain(forName: suite)
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("freefall-routine-app-\(UUID().uuidString)")

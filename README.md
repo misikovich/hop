@@ -1,6 +1,6 @@
-# Freefall for Mac
+# Hop for Mac
 
-Freefall is a native macOS menu bar assistant that reads your screen and works across apps. Say **“Hop, find my train tickets in Mail”** or type the request. In **Background** mode, Freefall works inside Mail while you keep typing in another app. In **Guide** mode, it points out where to click and leaves the controls to you.
+Hop is a native macOS menu bar assistant that reads your screen and works across apps. Say **“Hop, find my train tickets in Mail”** or type the request. In **Background** mode, Hop works inside Mail while you keep typing in another app. In **Guide** mode, it points out where to click and leaves the controls to you.
 
 <p align="center">
   <picture>
@@ -28,7 +28,7 @@ Run `make app` instead to build without offline wake-word detection. Both target
 
 ## What this fork adds
 
-This fork of [Freefall](https://github.com/walidboulanouar/freefall) adds:
+Hop is a fork of [Freefall](https://github.com/walidboulanouar/freefall). It adds:
 
 - **Expressive Hop companion & on-device wake word:** Seven-state animated cloud companion, reactive Hop button, zero-clip rolling audio buffer, AirPods HFP protection (keeps Bluetooth headphones out of mono call mode during always-on listening), route-change recovery, and subtle synthesized earcons.
 - **Spoken transcript bubbles:** Finalized transcripts appear next to Hop right after speech ends (with interim updates after release on `openai:gpt-live-transcribe`), and leaked wake prefixes are stripped before routing.

@@ -49,7 +49,7 @@ def test_the_mac_app_shows_it_in_settings():
     assert re.findall(r'public static let version = "([^"]+)"', text) == [VERSION]
     # The hello's client name carries MAJOR.MINOR only.
     major_minor = ".".join(VERSION.split(".")[:2])
-    assert re.findall(r'public static let clientName = "Freefall\.app/([^"]+)"', text) == [major_minor]
+    assert re.findall(r'public static let clientName = "Hop\.app/([^"]+)"', text) == [major_minor]
 
 
 def test_the_msi_build_defaults_to_it():

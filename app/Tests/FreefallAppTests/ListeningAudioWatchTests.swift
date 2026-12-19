@@ -26,8 +26,8 @@ private final class FakeMic: MicrophoneStreaming {
 
 @MainActor
 private func watchState(_ mic: FakeMic) -> AppState {
-    KeychainStore.service = "ai.freefall.listening-watch-tests"
-    let suite = "ai.freefall.app.listening-watch-tests"
+    KeychainStore.service = "ai.hop.listening-watch-tests"
+    let suite = "ai.hop.app.listening-watch-tests"
     let store = UserDefaults(suiteName: suite)!
     store.removePersistentDomain(forName: suite)
     let s = AppState(store: store, mic: mic)
@@ -365,6 +365,9 @@ private func wakeTestState(_ mic: FakeMic) throws -> AppState {
     let state = watchState(mic)
     state.wire(try #require(state.session))
     state.wakeFactory = { _ in WakeOnce() }
+    // The fake mic feeds the request right after the match; with the wake
+    // chime on, the gate would hold those frames (WakeGateTests covers that).
+    state.earconsEnabled = false
     return state
 }
 

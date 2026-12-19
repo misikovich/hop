@@ -31,7 +31,7 @@ with acting.acting():
 
 def test_a_second_holder_is_refused_and_the_lock_is_let_go():
     with acting.acting():
-        with pytest.raises(AgentActing, match="Another Freefall agent is acting"):
+        with pytest.raises(AgentActing, match="Another Hop agent is acting"):
             with acting.acting():
                 pass
     with acting.acting():
@@ -62,7 +62,7 @@ def test_the_lock_is_fixed_per_user_not_per_data_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
-    assert real_lock_path() == tmp_path / ".freefall" / "acting.lock"
+    assert real_lock_path() == tmp_path / ".hop" / "acting.lock"
 
 
 def test_a_live_run_refuses_while_another_agent_acts():
@@ -160,4 +160,4 @@ def test_the_cli_says_why_it_refused(monkeypatch, capsys):
     monkeypatch.setattr(cli, "_run_async", refused)
     args = cli.build_parser().parse_args(["run", "--text", "x", "--provider", "fake:s"])
     assert cli.cmd_run(args) == 2
-    assert "Another Freefall agent is acting" in capsys.readouterr().err
+    assert "Another Hop agent is acting" in capsys.readouterr().err

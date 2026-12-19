@@ -1,6 +1,6 @@
 import Foundation
 
-/// Saved routines the user owns locally. Kept in `~/.freefall/routines.json`
+/// Saved routines the user owns locally. Kept in `~/.hop/routines.json`
 /// (folder 0700, file 0600) and sent to the brain only for this session
 /// (`routines.set`, PROTOCOL.md). The brain never reads another client's file.
 public final class RoutineStore {
@@ -192,7 +192,7 @@ public enum RoutineStoreError: Error, Equatable {
         case .invalidName(let why): return why
         case .duplicateName: return "A routine with that name already exists."
         case .full: return "You can save at most \(RoutineStore.maxRoutines) routines."
-        case .invalidPlan: return "This routine is not one Freefall can replay."
+        case .invalidPlan: return "This routine is not one Hop can replay."
         case .folderNotPrivate: return "The routines folder is not private to you, so it was not saved."
         case .writeFailed: return "The routine could not be saved."
         }

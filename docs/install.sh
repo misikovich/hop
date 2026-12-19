@@ -3,9 +3,9 @@
 #
 #   curl -fsSL https://walidboulanouar.github.io/freefall/install.sh | sh
 #
-# macOS 14+: downloads Freefall-macOS.dmg from the latest release of
+# macOS 14+: downloads Hop-macOS.dmg from the latest release of
 # https://github.com/walidboulanouar/freefall, checks it against SHA256SUMS from the same release, copies
-# Freefall.app to /Applications (or ~/Applications when /Applications is not
+# Hop.app to /Applications (or ~/Applications when /Applications is not
 # writable), clears the download quarantine flag on that app only, and opens it.
 # Linux: puts the AppImage in ~/.local/bin/freefall after the same check.
 # Windows: prints the MSI link.
@@ -14,14 +14,14 @@
 # anything is mounted or installed. It never uses sudo.
 #
 # Optional settings (environment):
-#   FREEFALL_INSTALL_DIR   where Freefall.app (macOS) or freefall (Linux) goes
+#   FREEFALL_INSTALL_DIR   where Hop.app (macOS) or freefall (Linux) goes
 #   FREEFALL_NO_OPEN=1     do not open the app when done
 #   FREEFALL_RELEASE_URL   fetch release files from here instead (mirrors, tests)
 #   FREEFALL_OS, FREEFALL_ARCH   override uname (tests)
 set -eu
 
 REPO='walidboulanouar/freefall'
-DMG_NAME=Freefall-macOS.dmg
+DMG_NAME=Hop-macOS.dmg
 APPIMAGE_NAME=Freefall-linux-x86_64.AppImage
 MSI_NAME=Freefall-windows-x64.msi
 SUMS_NAME=SHA256SUMS
@@ -114,30 +114,30 @@ install_macos() {
   mkdir "$MNT"
   hdiutil attach -nobrowse -readonly -noautoopen -quiet -mountpoint "$MNT" "$TMP/$DMG_NAME" \
     || fail "could not open $DMG_NAME"
-  [ -d "$MNT/Freefall.app" ] || fail "Freefall.app is not in $DMG_NAME"
+  [ -d "$MNT/Hop.app" ] || fail "Hop.app is not in $DMG_NAME"
 
   mkdir -p "$DEST" || fail "cannot create $DEST"
   [ -w "$DEST" ] || fail "cannot write to $DEST"
-  STAGE="$DEST/.Freefall.app.installing"
+  STAGE="$DEST/.Hop.app.installing"
   rm -rf "$STAGE"
-  ditto "$MNT/Freefall.app" "$STAGE" || fail "could not copy Freefall.app to $DEST"
+  ditto "$MNT/Hop.app" "$STAGE" || fail "could not copy Hop.app to $DEST"
   hdiutil detach -quiet "$MNT" >/dev/null 2>&1 || hdiutil detach -force -quiet "$MNT" >/dev/null 2>&1 || true
   MNT=""
 
-  if [ -e "$DEST/Freefall.app" ]; then
-    rm -rf "$DEST/Freefall.app" || fail "could not replace $DEST/Freefall.app"
+  if [ -e "$DEST/Hop.app" ]; then
+    rm -rf "$DEST/Hop.app" || fail "could not replace $DEST/Hop.app"
   fi
-  mv "$STAGE" "$DEST/Freefall.app" || fail "could not move Freefall.app into $DEST"
+  mv "$STAGE" "$DEST/Hop.app" || fail "could not move Hop.app into $DEST"
   STAGE=""
   # Only this app, and only after its checksum matched.
-  xattr -dr com.apple.quarantine "$DEST/Freefall.app" 2>/dev/null || true
-  say "Installed $DEST/Freefall.app"
+  xattr -dr com.apple.quarantine "$DEST/Hop.app" 2>/dev/null || true
+  say "Installed $DEST/Hop.app"
 
   if pgrep -x Freefall >/dev/null 2>&1; then
     say "Freefall is running: quit it from the menu bar and open it again to use this version."
   fi
   if [ "${FREEFALL_NO_OPEN:-0}" != 1 ]; then
-    open "$DEST/Freefall.app" || say "Open it from $DEST."
+    open "$DEST/Hop.app" || say "Open it from $DEST."
   fi
 }
 

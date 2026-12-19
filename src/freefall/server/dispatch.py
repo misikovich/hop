@@ -254,7 +254,7 @@ class MissingKey(ValueError):
         self.vendor, self.env = vendor, env
         name = VENDOR_NAMES.get(vendor, vendor)
         if os.environ.get("FREEFALL_APP_KEYS") is not None:
-            # Freefall.app started this brain (cli.APP_KEYS_ENV) and strips
+            # Hop.app started this brain (cli.APP_KEYS_ENV) and strips
             # inherited keys from it: a variable would never reach it.
             super().__init__(f"No key for {name}. Paste it in Settings > Models.")
         elif platform == "windows":

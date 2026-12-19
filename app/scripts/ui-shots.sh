@@ -1,6 +1,6 @@
 #!/bin/sh
-# Capture Freefall UI screenshots into ../.scratch/ui/, each cropped to a
-# Freefall-owned window (the demo stage or an app window), never the desktop.
+# Capture Hop UI screenshots into ../.scratch/ui/, each cropped to a
+# Hop-owned window (the demo stage or an app window), never the desktop.
 #
 #   scripts/ui-shots.sh [overlay|windows|hop|--wake|all]
 #
@@ -8,7 +8,7 @@
 # (own backdrop, no input injected) and `FreefallApp --shot NAME` (renders one
 # window offscreen-safe and exits). `hop` / `--wake` captures `hop-ready` and
 # `hop-working` in light and dark themes from the wake-enabled
-# `build/Freefall.app/Contents/MacOS/Freefall` bundle so Voice activation is
+# `build/Hop.app/Contents/MacOS/Hop` bundle so Voice activation is
 # rendered with its active switch state.
 set -eu
 cd "$(dirname "$0")/.."
@@ -16,7 +16,7 @@ OUT="../.scratch/ui"
 mkdir -p "$OUT"
 FREEFALL_CLIENT=".build/debug/freefall-client"
 APP=".build/debug/FreefallApp"
-WAKE_APP="build/Freefall.app/Contents/MacOS/Freefall"
+WAKE_APP="build/Hop.app/Contents/MacOS/Hop"
 WHAT="${1:-all}"
 case "$WHAT" in
   overlay|windows|hop|--wake|all) ;;
@@ -62,7 +62,7 @@ build_app() {
 }
 
 build_wake_app() {
-  echo "==> building wake-enabled debug Freefall.app"
+  echo "==> building wake-enabled debug Hop.app"
   FREEFALL_WAKE=1 FREEFALL_CONFIG=debug FREEFALL_SIGNING="${FREEFALL_SIGNING:-adhoc}" scripts/bundle.sh >/dev/null
 }
 

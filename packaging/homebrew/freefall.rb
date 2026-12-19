@@ -1,12 +1,12 @@
 # Homebrew cask template, filled at release: the Release workflow sets `version`
-# and `sha256` (the SHA-256 of Freefall-macOS.dmg as listed in SHA256SUMS) and
+# and `sha256` (the SHA-256 of Hop-macOS.dmg as listed in SHA256SUMS) and
 # attaches the filled freefall.rb to the release. The zero placeholder below
 # never matches a real download, so an unfilled cask fails closed.
 cask "freefall" do
   version "0.0.0"
   sha256 "0000000000000000000000000000000000000000000000000000000000000000"
 
-  url "https://github.com/walidboulanouar/freefall/releases/download/v#{version}/Freefall-macOS.dmg",
+  url "https://github.com/walidboulanouar/freefall/releases/download/v#{version}/Hop-macOS.dmg",
       verified: "github.com/walidboulanouar/freefall/"
   name "Freefall"
   desc "Open-source voice and screen agent that clicks and types in your apps"
@@ -20,14 +20,14 @@ cask "freefall" do
   depends_on arch: :arm64
   depends_on macos: ">= :sonoma"
 
-  app "Freefall.app"
+  app "Hop.app"
 
   zap trash: [
-    "~/.config/freefall",
-    "~/.freefall",
-    "~/Library/Application Support/Freefall",
-    "~/Library/Logs/Freefall",
-    "~/Library/Preferences/ai.freefall.app.plist",
+    "~/.config/hop",
+    "~/.hop",
+    "~/Library/Application Support/Hop",
+    "~/Library/Logs/Hop",
+    "~/Library/Preferences/ai.hop.app.plist",
   ]
 
   caveats <<~EOS

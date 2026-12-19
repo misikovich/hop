@@ -424,7 +424,7 @@ import Testing
         }
         let full = CGRect(x: 0, y: 0, width: 1710, height: 1112)
         let stack: [[String: Any]] = [
-            win(14110, layer: 999, owner: "Freefall", rect: full),
+            win(14110, layer: 999, owner: "Hop", rect: full),
             win(424, layer: 24, owner: "Window Server", rect: CGRect(x: 0, y: 0, width: 1710, height: 38)),
             win(660, layer: 20, owner: "Dock", rect: full),
             win(1014, layer: 0, owner: "Helium", rect: CGRect(x: 0, y: 38, width: 1710, height: 1009)),

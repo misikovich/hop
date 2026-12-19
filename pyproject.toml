@@ -100,7 +100,8 @@ dev = ["pytest==9.2.0", "iniconfig==2.3.1", "packaging==26.4", "pluggy==1.7.0", 
        "coverage==7.18.0"]
 
 [project.scripts]
-freefall = "freefall.cli:main"
+hop = "freefall.cli:main"
+freefall = "freefall.cli:main"  # the old name, kept working
 
 [tool.setuptools.packages.find]
 where = ["src"]

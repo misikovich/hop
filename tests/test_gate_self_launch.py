@@ -79,7 +79,7 @@ ALLOW = [
     "freefall --version",
     "freefall://ask?text=hi",
     "npm run dev --live",
-    "open Freefall.app",
+    "open Hop.app",
     "the runway is clear",
 ]
 

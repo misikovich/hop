@@ -4,7 +4,7 @@ import FreefallCore
 import Testing
 @testable import FreefallApp
 
-/// A request made while Freefall.app lacks a grant is not queued or sent: the
+/// A request made while Hop.app lacks a grant is not queued or sent: the
 /// answer card names the missing grant, and the status for `freefall-client doctor` is
 /// recorded either way.
 private final class CountingMic: MicrophoneStreaming {
@@ -19,8 +19,8 @@ private final class CountingMic: MicrophoneStreaming {
 @MainActor
 private func readinessState(_ p: InputReadiness.Permissions, mic: CountingMic = CountingMic())
     -> (AppState, () -> [InputReadiness.Status]) {
-    KeychainStore.service = "ai.freefall.input-readiness-tests"
-    let suite = "ai.freefall.app.input-readiness-tests"
+    KeychainStore.service = "ai.hop.input-readiness-tests"
+    let suite = "ai.hop.app.input-readiness-tests"
     let store = UserDefaults(suiteName: suite)!
     store.removePersistentDomain(forName: suite)
     let s = AppState(store: store, mic: mic)
@@ -44,7 +44,7 @@ private func readinessState(_ p: InputReadiness.Permissions, mic: CountingMic = 
     s.ask("open the Downloads folder")
     #expect(s.pendingText.isEmpty)
     #expect(s.answerIsProblem)
-    #expect(s.answer?.contains("Screen Recording is off for Freefall") == true)
+    #expect(s.answer?.contains("Screen Recording is off for Hop") == true)
     #expect(s.draft == "open the Downloads folder", "the request can be sent again once it is fixed")
     let status = recorded().last
     #expect(status?.problems == ["screen-recording", "model-key"])
@@ -72,14 +72,14 @@ private func readinessState(_ p: InputReadiness.Permissions, mic: CountingMic = 
     s.session?.noteScreenFrame(at: Date().addingTimeInterval(-60))
     s.ask("scroll down")
     #expect(s.pendingText.isEmpty)
-    #expect(s.answer?.contains("Screen Recording is off for Freefall") == true)
+    #expect(s.answer?.contains("Screen Recording is off for Hop") == true)
 }
 
 @MainActor @Test func typedRequestWithoutAccessibilityIsNotSent() {
     let (s, _) = readinessState(.init(screenRecording: true, accessibility: false, microphone: .denied))
     s.ask("scroll down")
     #expect(s.pendingText.isEmpty)
-    #expect(s.answer?.contains("is off for Freefall, so no screen is sent") == true)
+    #expect(s.answer?.contains("is off for Hop, so no screen is sent") == true)
 }
 
 @MainActor @Test func talkShortcutWithTheMicrophoneOffDoesNotShowListening() {
@@ -88,7 +88,7 @@ private func readinessState(_ p: InputReadiness.Permissions, mic: CountingMic = 
     s.startListening()
     #expect(mic.starts == 0)
     #expect(!s.listening)
-    #expect(s.answer?.contains("the microphone is off for Freefall") == true)
+    #expect(s.answer?.contains("the microphone is off for Hop") == true)
     #expect(recorded().last?.microphone == .denied)
 }
 

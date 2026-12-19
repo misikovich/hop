@@ -7,7 +7,7 @@ import FreefallCore
 /// only (never arguments, files, logs or the WebSocket), and are read from the
 /// Keychain only when this class starts or checks its own brain: a brain
 /// someone else runs never gets them. Output goes to
-/// ~/Library/Logs/Freefall/brain.log; the three logs before it stay as
+/// ~/Library/Logs/Hop/brain.log; the three logs before it stay as
 /// brain.1.log to brain.3.log (`BrainLogs`). The child exits when the app goes away
 /// (its stdin closes), so a crash never leaves a brain with stale keys behind.
 public final class BrainProcess {
@@ -42,19 +42,19 @@ public final class BrainProcess {
     public var bundlePath = Bundle.main.bundlePath
     public var logURL = BrainProcess.defaultLogURL
     public var baseEnvironment = ProcessInfo.processInfo.environment
-    let queue = DispatchQueue(label: "ai.freefall.brain")
+    let queue = DispatchQueue(label: "ai.hop.brain")
 
     public static var defaultLogURL: URL {
         let dir = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Logs/Freefall")
+            .appendingPathComponent("Logs/Hop")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("brain.log")
     }
 
-    /// ~/Library/Application Support/Freefall/brain.json, written by `make app`.
+    /// ~/Library/Application Support/Hop/brain.json, written by `make app`.
     public static var installURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Freefall/brain.json")
+            .appendingPathComponent("Hop/brain.json")
     }
 
     public static func readInstall() -> BrainLaunch.Install? {
@@ -114,7 +114,7 @@ public final class BrainProcess {
         tokenLock.lock()
         defer { tokenLock.unlock() }
         guard running, let o = owner, o.port != o.requested else { return nil }
-        return "Port \(o.requested) is used by another program (not a Freefall brain), so Freefall's brain "
+        return "Port \(o.requested) is used by another program (not a Hop brain), so Hop's brain "
             + "listens on \(o.port) this time."
     }
 

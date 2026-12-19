@@ -233,7 +233,7 @@ public final class BuddyModel: ObservableObject {
                 previousActiveState = .idle
                 stateTransitionStart = -10
             }
-            Announcer.shared.announce("Freefall is \(labelText.isEmpty ? "idle" : labelText)")
+            Announcer.shared.announce("Hop is \(labelText.isEmpty ? "idle" : labelText)")
         }
         errorStart = s == .error ? t : nil
         if s == .done { burstStart = t }
@@ -276,9 +276,9 @@ public final class BuddyModel: ObservableObject {
 
     static func liveInjectedReason() -> String? {
         if let e = (NSApp as NSApplication?)?.currentEvent, InjectedInput.isOurs(e.cgEvent) {
-            return "the event was posted by Freefall"
+            return "the event was posted by Hop"
         }
-        return InjectedInput.shared.posting ? "Freefall was posting input" : nil
+        return InjectedInput.shared.posting ? "Hop was posting input" : nil
     }
 
     /// Why this approval does not count, or nil.
@@ -291,7 +291,7 @@ public final class BuddyModel: ObservableObject {
         confirm = Confirm(id: id, summary: summary, total: max(1, countdown), start: clock())
         set(state: .waiting, text: "Waiting for you")
         onConfirmRequested?()
-        Announcer.shared.announce("Freefall wants to \(summary.lowercased()) in \(Int(countdown)) seconds", high: true)
+        Announcer.shared.announce("Hop wants to \(summary.lowercased()) in \(Int(countdown)) seconds", high: true)
     }
 
     /// A "no" always counts. A "yes" counts only from the user: never in the

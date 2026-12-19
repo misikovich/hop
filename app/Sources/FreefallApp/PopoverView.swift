@@ -200,7 +200,7 @@ struct PopoverView: View {
             } else {
                 HStack(spacing: 6) {
                     DropMark(size: 16)
-                    Text("Freefall").font(T.headline).foregroundStyle(P.ink)
+                    Text("Hop").font(T.headline).foregroundStyle(P.ink)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .combine)
@@ -259,7 +259,7 @@ struct PopoverView: View {
 
     /// While the microphone is open, the field says how the turn ends.
     var askPlaceholder: String {
-        guard state.listening else { return "Ask Freefall to do something" }
+        guard state.listening else { return "Ask Hop to do something" }
         if state.handsFreeTalk { return "Listening… pause and it sends" }
         if state.wakeStatus == .listening { return "Listening…" }
         return "Listening… release \(state.companion.talk.display) to send"
@@ -333,7 +333,7 @@ struct PopoverView: View {
         case .paused:
             if state.live || state.listening { return "Off while you talk" }
             if state.session?.stopped == true { return "Stopped. Use the mic button to resume." }
-            return "Paused until Freefall reconnects"
+            return "Paused until Hop reconnects"
         }
     }
 

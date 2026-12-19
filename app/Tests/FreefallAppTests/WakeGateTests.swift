@@ -252,7 +252,7 @@ private let modelDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent
     .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(".build/wake/Wake")
 
 @Test func wakeModelLoadsWithCustomPhrase() throws {
-    let detector = try SherpaWakeDetector(directory: modelDir, phrase: "Hey Freefall")
+    let detector = try SherpaWakeDetector(directory: modelDir, phrase: "Hey Hop")
     for _ in 0..<20 { #expect(detector.feed(silence) == nil) }
     #expect(throws: WakeModel.Failure.self) {
         _ = try SherpaWakeDetector(directory: modelDir, phrase: "Hop @evil")

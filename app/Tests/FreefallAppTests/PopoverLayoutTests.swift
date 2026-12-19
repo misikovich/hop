@@ -11,7 +11,7 @@ import Testing
 @MainActor
 @Test func commandBoxGrowsToFitThenScrollsWithinTheScreenAndShrinks() async throws {
     _ = NSApplication.shared
-    let suite = "ai.freefall.popover-layout-tests"
+    let suite = "ai.hop.popover-layout-tests"
     let store = try #require(UserDefaults(suiteName: suite))
     store.removePersistentDomain(forName: suite)
     defer { store.removePersistentDomain(forName: suite) }
@@ -81,7 +81,7 @@ import Testing
 @MainActor
 @Test func popoverHasPositiveInitialHeightAndShowsWaitingConfirmBanner() throws {
     _ = NSApplication.shared
-    let suite = "ai.freefall.popover-confirm-layout-tests"
+    let suite = "ai.hop.popover-confirm-layout-tests"
     let store = try #require(UserDefaults(suiteName: suite))
     store.removePersistentDomain(forName: suite)
     defer { store.removePersistentDomain(forName: suite) }

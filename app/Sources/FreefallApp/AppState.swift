@@ -302,7 +302,7 @@ final class AppState: ObservableObject {
     /// "Play a test reply" (onboarding and Settings > Voice): one fixed line in
     /// the picked voice. No microphone, no brain. The cloud voice sends only
     /// this line to OpenAI, and only with its key saved; otherwise it plays on this Mac.
-    static let testReplyText = "Hi, I'm Freefall. Hold the talk keys and tell me what to do."
+    static let testReplyText = "Hi, I'm Hop. Hold the talk keys and tell me what to do."
     var testVoice: SpeechEngine?
 
     func playTestReply(_ text: String = AppState.testReplyText) {
@@ -690,7 +690,7 @@ final class AppState: ObservableObject {
     }
 
     var brainConfigText: String? {
-        let config = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/freefall/config.toml")
+        let config = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/hop/config.toml")
         return try? String(contentsOf: config, encoding: .utf8)
     }
 
@@ -871,7 +871,7 @@ final class AppState: ObservableObject {
         if firstLook, !OnboardingFlow.firstLookAllowed(autoStartBrain: autoStartBrain, brainURL: url.absoluteString,
                                                        sessionOpen: false) {
             status = .off
-            failPending("The first look needs Freefall to start its own brain on this Mac (Settings > Brain).")
+            failPending("The first look needs Hop to start its own brain on this Mac (Settings > Brain).")
             return
         }
         status = .connecting
@@ -1173,7 +1173,7 @@ final class AppState: ObservableObject {
             if n.full != n.short { self?.showProblem(n.full) }
         }
         s.events.clock = { [weak self] c in self?.clock(c) }
-        s.events.log = { NSLog("Freefall: %@", $0) }
+        s.events.log = { NSLog("Hop: %@", $0) }
     }
 
     /// `replay`: History's "Replay in Dry-run". The title may have been written
@@ -1483,7 +1483,7 @@ final class AppState: ObservableObject {
         let current = audioGeneration == gen
         audioWatchLock.unlock()
         guard current, listening, handsFreeTalk, !live, wakeStatus != .listening else { return }
-        NSLog("Freefall: click-to-talk sent after %@", "\(verdict)")
+        NSLog("Hop: click-to-talk sent after %@", "\(verdict)")
         stopListening()
     }
 
@@ -1831,7 +1831,7 @@ final class AppState: ObservableObject {
     /// instead of treating it as a new planner prompt.
     func runRoutine(_ routine: NamedRoutine) {
         guard status == .connected, let session else {
-            routineNote = "Connect to Freefall's brain before running a routine."
+            routineNote = "Connect to Hop's brain before running a routine."
             return
         }
         routineNote = nil
@@ -1914,7 +1914,7 @@ enum HistoryStore {
     /// Off for `--self-test`: its dry run never reads or joins the user's history.
     static var enabled = true
     static var url: URL {
-        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Freefall")
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Hop")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("history.json")
     }
