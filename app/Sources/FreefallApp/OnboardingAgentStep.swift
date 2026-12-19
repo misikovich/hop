@@ -1,3 +1,4 @@
+import AppKit
 import FreefallClient
 import FreefallCore
 import SwiftUI
@@ -227,8 +228,7 @@ extension OnboardingView {
                             keyRow
                         }
                         modelRow
-                        ModelPicksNote(provider: state.provider, model: state.model)
-                        Text(dataLine(state.provider)).font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink)
+                        Text(dataLine(state.provider)).font(.callout).foregroundStyle(OB.ink2)
                     }
                     if !state.chatgptSignIn.usable, state.chatgptSignIn != .unchecked, state.chatgptSignIn != .missing {
                         Label("ChatGPT plan: \(state.chatgptSignIn.summary)", systemImage: "info.circle")
@@ -236,6 +236,7 @@ extension OnboardingView {
                     }
                 }
                 .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .background(RoundedRectangle(cornerRadius: 12).fill(OB.card))
                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(OB.line, lineWidth: 1))
             }
@@ -243,7 +244,7 @@ extension OnboardingView {
     }
 
     @ViewBuilder var keyRow: some View {
-        if let account = chosen.keyAccount {
+        if chosen.keyAccount != nil {
             HStack(spacing: 10) {
                 if hasKey && !keyDraft.replacing {
                     OBStatusTag(on: true, onText: keyCheck == .done(.notVerified) ? "Key saved, not verified" : "Key saved in Keychain")
@@ -264,6 +265,11 @@ extension OnboardingView {
                         .buttonStyle(OBSecondaryButton())
                         .disabled(!keyDraft.canSave || keyCheck == .checking)
                         .obControl("Check and save key", hint: "Asks \(chosen.name) whether the key works (a free request, no screenshot), then saves it to the login Keychain")
+                    if let page = keyPage {
+                        Button("Get a key") { NSWorkspace.shared.open(page) }
+                            .buttonStyle(OBTextButton())
+                            .obControl("Get a key", hint: "Opens \(page.host() ?? "the key page") in your browser")
+                    }
                 }
             }
             if case .done(let verdict) = keyCheck {
@@ -286,9 +292,14 @@ extension OnboardingView {
                 Label("Could not save to Keychain. Try again", systemImage: "exclamationmark.triangle")
                     .font(.callout).foregroundStyle(OB.ink)
             }
-            Text("Get one at \(chosen.keyHint). Saved as \(account) in your login Keychain")
-                .font(.callout).foregroundStyle(OB.ink2)
         }
+    }
+
+    /// Where to get a key for the chosen provider: the address at the end of
+    /// its hint ("openrouter.ai/keys"), nil when the hint has none.
+    var keyPage: URL? {
+        guard let last = chosen.keyHint.split(separator: " ").last, last.contains("/"), last.contains(".") else { return nil }
+        return URL(string: "https://\(last)")
     }
 
     var modelRow: some View {
@@ -296,10 +307,10 @@ extension OnboardingView {
             Text("Model").font(.callout).foregroundStyle(OB.ink2)
             Group {
                 if isStatic {
-                    OBFieldLook(text: state.model, mono: true).frame(width: 220)
+                    OBFieldLook(text: state.model, mono: true).frame(maxWidth: .infinity)
                 } else {
                     TextField("Model", text: $state.model).font(.system(.body, design: .monospaced))
-                        .textFieldStyle(.roundedBorder).frame(width: 220)
+                        .textFieldStyle(.roundedBorder).frame(maxWidth: .infinity)
                         .onSubmit { state.applyBrainSettings() }  // as in Settings: a running brain picks it up
                 }
             }

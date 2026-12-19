@@ -13,16 +13,16 @@ import Testing
 
     @Test func voiceThatStaysOnTheMacIsNotListedAsSent() {
         #expect(Disclosure.firstRun(recipients: ["OpenAI"], voiceLocal: true)
-            == "Hop sends your screen and the text of the app you are using to OpenAI, while it is running. Your voice stays on this Mac.")
+            == "Hop sends your screen and the text of the app you are using to OpenAI, while it is running.")
         // Live is refused while voice stays local, so its company is not a recipient.
         #expect(Disclosure.recipients(provider: "Anthropic", liveProvider: "gemini-live:gemini-4-live", openAIKey: true, voiceLocal: true)
             == ["Anthropic", "OpenAI"])
         #expect(Disclosure.recipients(provider: "Anthropic", liveProvider: "gemini-live:gemini-4-live", openAIKey: true)
             == ["Anthropic", "Google", "OpenAI"])
         #expect(Disclosure.indicator(capture: .screen, targetApp: nil, recipients: ["OpenAI"], voiceLocal: true)
-            == "Sending your screen and app text to OpenAI; your voice stays on this Mac")
+            == "Sending your screen and app text to OpenAI")
         #expect(Disclosure.indicator(capture: .app, targetApp: "Safari", recipients: ["OpenAI"], active: false, voiceLocal: true)
-            == "Private: Safari only, shared with OpenAI when you ask; your voice stays on this Mac")
+            == "Private: Safari only, shared with OpenAI when you ask")
         #expect(!Disclosure.indicator(capture: .screen, targetApp: nil, recipients: ["OpenAI"], voiceLocal: true).contains("voice and"))
     }
 
@@ -47,34 +47,30 @@ import Testing
         // The setup-level first run passes it through.
         #expect(Disclosure.firstRun(provider: "Anthropic", model: nil, liveProvider: "gemini-live:x", liveOn: true,
                                     openAIKey: false, voiceLocal: true)
-            == "Hop sends your screen and the text of the app you are using to Anthropic, while it is running. Your voice stays on this Mac.")
+            == "Hop sends your screen and the text of the app you are using to Anthropic, while it is running.")
         #expect(Disclosure.firstRun(provider: "Anthropic", model: nil, liveProvider: "gemini-live:x", liveOn: true, openAIKey: false)
             .contains("to Anthropic and Google"))
     }
 
     @Test func localVoiceAndMemoryBothShow() {
         let both = Disclosure.firstRun(recipients: ["OpenAI"], voiceLocal: true, memoryOn: true)
-        #expect(both == "Hop sends your screen and the text of the app you are using to OpenAI, while it is running. Your voice stays on this Mac. "
-            + Disclosure.memorySent)
-        #expect(!both.contains("your voice and"))
+        #expect(both == "Hop sends your screen, the text of the app you are using and your recent tasks to OpenAI, while it is running.")
+        #expect(!both.contains("your voice"))
         // The setup-level overload passes both through.
         #expect(Disclosure.firstRun(provider: "Anthropic", model: nil, liveProvider: "gemini-live:x", liveOn: true,
                                     openAIKey: false, voiceLocal: true, memoryOn: true)
-            == "Hop sends your screen and the text of the app you are using to Anthropic, while it is running. Your voice stays on this Mac. "
-            + Disclosure.memorySent)
+            == "Hop sends your screen, the text of the app you are using and your recent tasks to Anthropic, while it is running.")
     }
 
     @Test func firstRunMentionsMemoryOnlyWhenOn() {
         let off = Disclosure.firstRun(recipients: ["OpenAI"], memoryOn: false)
         let on = Disclosure.firstRun(recipients: ["OpenAI"], memoryOn: true)
         #expect(off == Disclosure.firstRun(recipients: ["OpenAI"]))  // unchanged when off
-        #expect(!off.contains("Memory"))
-        #expect(on == off + " " + Disclosure.memorySent)
-        #expect(on.contains("recent tasks and stated preferences") && on.contains("~/.hop"))
-        // A model on this Mac: memory stays there too.
+        #expect(!off.contains("recent tasks"))
+        #expect(on == "Hop sends your screen, your voice, the text of the app you are using and your recent tasks to OpenAI, while it is running.")
+        // A model on this Mac: nothing is sent, memory included.
         let local = Disclosure.firstRun(recipients: [], memoryOn: true)
-        #expect(local.hasSuffix(Disclosure.memoryLocal))
-        #expect(local.contains("stay on this Mac"))
+        #expect(local.contains("on this Mac only") && !local.contains("sends"))
     }
 
     @Test func recipientsAreEveryCompanyThatGetsData() {

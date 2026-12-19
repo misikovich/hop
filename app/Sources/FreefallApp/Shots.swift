@@ -80,9 +80,12 @@ enum Shots {
             let onboardingRoot = OnboardingView(state: state, flow: .walked(to: step))
             fallbackView = AnyView(onboardingRoot)
             w = AppWindows.make("onboarding", state: state)
-            w.contentViewController = NSHostingController(rootView: onboardingRoot)
+            let onboardingHost = NSHostingController(rootView: onboardingRoot)
+            onboardingHost.sizingOptions = []
+            w.contentViewController = onboardingHost
             w.titlebarAppearsTransparent = true
             w.titleVisibility = .hidden
+            w.setContentSize(OnboardingView.size)
         default:
             w = AppWindows.make(name, state: state)
         }

@@ -32,7 +32,6 @@ struct OnboardingView: View {
     @Environment(\.colorScheme) var scheme
     @Environment(\.onboardingStatic) var isStatic
     @ScaledMetric(relativeTo: .largeTitle) var titleSize: CGFloat = 28
-    @ScaledMetric(relativeTo: .title3) var subtitleSize: CGFloat = 15
     /// Screenshots only: Accessibility, Screen Recording, Microphone as shown.
     var previewGrants: [Bool]?
     var finish: () -> Void
@@ -40,6 +39,8 @@ struct OnboardingView: View {
     static let size = CGSize(width: 720, height: 700)
     /// The practice stage's height (PracticeStage coordinates).
     static let practiceHeight: CGFloat = 168
+    /// The hidden title bar: the traffic lights are centred in it.
+    static let titleBarHeight: CGFloat = 28
 
     init(state: AppState, flow: OnboardingFlow = OnboardingFlow(), guide: GuidePhase = .idle,
          previewGrants: [Bool]? = nil, speechPreview: SpeechInstall? = nil, keyCheck: KeyCheckPhase = .idle,
@@ -161,7 +162,8 @@ struct OnboardingView: View {
 
     var stepPage: some View {
         VStack(spacing: 0) {
-            topBar.padding(.horizontal, 40).padding(.top, 24).padding(.bottom, 16)
+            // The steps sit on the traffic-light row of the hidden title bar.
+            topBar.frame(height: Self.titleBarHeight).padding(.leading, 88).padding(.trailing, 40)
             if heroHeight > 0 {
                 hero.frame(height: heroHeight).frame(maxWidth: .infinity).clipped().accessibilityHidden(true)
             }
@@ -171,7 +173,7 @@ struct OnboardingView: View {
                     stepBody.padding(.top, 24)
                 }
                 .padding(.horizontal, 40)
-                .padding(.top, 16)
+                .padding(.top, 32)
                 .padding(.bottom, 16)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -190,12 +192,10 @@ struct OnboardingView: View {
         }
     }
 
-    /// The wordmark and the three steps as plain text: the current one in
-    /// primary text, finished ones with a check (never colour alone).
+    /// The three steps as plain text: the current one in primary text,
+    /// finished ones with a check (never colour alone).
     var topBar: some View {
         HStack(spacing: 12) {
-            Text("Hop").font(.system(size: 17, weight: .semibold)).foregroundStyle(OB.ink)
-                .accessibilityHidden(true)
             Spacer()
             HStack(spacing: 20) {
                 ForEach(OnboardingTab.allCases, id: \.self) { tab in tabPill(tab) }
@@ -227,18 +227,12 @@ struct OnboardingView: View {
     }
 
     var header: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(copy.title)
-                .font(.system(size: titleSize, weight: .semibold))
-                .foregroundStyle(OB.ink)
-                .fixedSize(horizontal: false, vertical: true)
-                .obLabel(copy.title)
-                .accessibilityAddTraits(.isHeader)
-            Text(copy.subtitle)
-                .font(.system(size: subtitleSize))
-                .foregroundStyle(OB.ink2)
-                .fixedSize(horizontal: false, vertical: true)
-        }
+        Text(title)
+            .font(.system(size: titleSize, weight: .semibold))
+            .foregroundStyle(OB.ink)
+            .fixedSize(horizontal: false, vertical: true)
+            .obLabel(title)
+            .accessibilityAddTraits(.isHeader)
     }
 
     var footer: some View {
@@ -283,18 +277,13 @@ struct OnboardingView: View {
 
     // MARK: - Copy
 
-    struct Copy { let title, subtitle: String }
-
-    var copy: Copy {
+    var title: String {
         switch flow.step {
-        case .agent: return Copy(title: "Pick your agent", subtitle: "The model that plans each step")
-        case .share: return Copy(title: "What is sent, and to whom", subtitle: "Nothing leaves your Mac until you agree")
-        case .permissions:
-            return grantedCount == 3
-                ? Copy(title: "All allowed", subtitle: "Hop can see, hear and act")
-                : Copy(title: "Let Hop see, hear and act", subtitle: "Each button opens its page in System Settings")
-        case .voice: return Copy(title: "Talk to it", subtitle: "Choose where your voice becomes text")
-        case .practice: return Copy(title: "Try it safely", subtitle: "Optional. Nothing on your Mac is touched")
+        case .agent: return "Pick your agent"
+        case .share: return "What is sent, and to whom"
+        case .permissions: return grantedCount == 3 ? "All allowed" : "Let Hop see, hear and act"
+        case .voice: return "Talk to it"
+        case .practice: return "Try it safely"
         }
     }
 
@@ -321,12 +310,8 @@ struct OnboardingView: View {
                     .textSelection(.enabled)
                     .obLabel(state.disclosureText)
                 if let new = state.disclosureNewLine {
-                    Label(new, systemImage: "exclamationmark.circle")
-                        .font(.body).foregroundStyle(OB.ink)
+                    Text(new).font(.callout).foregroundStyle(OB.ink2)
                 }
-                Text(Disclosure.onDeviceSpeech)
-                    .font(.callout).foregroundStyle(OB.ink2)
-                    .fixedSize(horizontal: false, vertical: true)
             }
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 12) {
@@ -335,9 +320,6 @@ struct OnboardingView: View {
                                selection: $state.captureMode)
                 }
                 if state.captureMode == .app { privateAppRow }
-                Text(state.captureMode == .app ? state.sendingText : Disclosure.privateModeHint)
-                    .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, 108)
             }
         }
     }
@@ -509,7 +491,7 @@ struct OnboardingView: View {
                          }), hint: "Starts Hop when you log in")
                     .padding(.vertical, 8)
                 Rectangle().fill(OB.line).frame(height: 1)
-                OBSwitch(title: "Remember my recent tasks", detail: "Kept on this Mac, summarised into each request",
+                OBSwitch(title: "Remember my recent tasks", detail: nil,
                          isOn: $state.companion.memoryEnabled, hint: "Memory of your recent tasks and stated preferences")
                     .padding(.vertical, 8)
             }

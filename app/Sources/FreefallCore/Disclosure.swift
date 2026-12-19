@@ -220,26 +220,19 @@ public enum Disclosure {
         }
     }
 
-    /// The first-run screen, shown once before any frame is sent. With
-    /// `voiceLocal`, speech becomes text on this Mac and the voice is not sent.
-    /// With memory on (the default) it also says what memory sends.
+    /// The first-run screen, shown once before any frame is sent: one
+    /// sentence naming what goes out and to whom. With `voiceLocal` the voice
+    /// is left out of the list; with memory on, the recent tasks are in it.
     public static func firstRun(recipients: [String], voiceLocal: Bool = false, memoryOn: Bool = false) -> String {
         guard !recipients.isEmpty else {
-            let base = "Hop reads your screen, your voice and the text of the app you are using on this Mac only, while it is running."
-            return memoryOn ? base + " " + memoryLocal : base
+            return "Hop reads your screen, your voice and the text of the app you are using on this Mac only, while it is running."
         }
-        let base = voiceLocal
-            ? "Hop sends your screen and the text of the app you are using to \(list(recipients)), while it is running. Your voice stays on this Mac."
-            : "Hop sends your screen, your voice and the text of the app you are using to \(list(recipients)), while it is running."
-        return memoryOn ? base + " " + memorySent : base
+        var sent = ["your screen"]
+        if !voiceLocal { sent.append("your voice") }
+        sent.append("the text of the app you are using")
+        if memoryOn { sent.append("your recent tasks") }
+        return "Hop sends \(list(sent)) to \(list(recipients)), while it is running."
     }
-
-    static let voiceStays = "; your voice stays on this Mac"
-
-    /// Push to talk's last speech path (FreefallClient/OnDeviceSpeech.swift),
-    /// shown under the first-run text: it sends nothing, so it adds no company.
-    public static let onDeviceSpeech =
-        "If your speech setting cannot turn a push to talk into text, Apple's speech recognition does it on this Mac. Nothing is sent for that."
 
     /// Who receives per-app notes: the planner only (they go into its prompt),
     /// named as in `recipients`; for the Local model, its server when that is
@@ -256,11 +249,6 @@ public enum Disclosure {
         }
         return "Notes for one app go to \(recipient) with requests while that app is the one Hop works in or the one in front."
     }
-
-    /// Memory (Settings > Privacy), when the model is remote.
-    public static let memorySent = "Memory is on: your requests also carry a short list of your recent tasks and stated preferences, kept only on this Mac in ~/.hop."
-    /// Memory with a model on this Mac: nothing leaves it.
-    public static let memoryLocal = "Memory is on: your recent tasks and stated preferences stay on this Mac in ~/.hop."
 
     /// The first-run screen for the current setup. The Live model's company
     /// is named only while Live is on: with Live off nothing goes to it, so
@@ -338,21 +326,17 @@ public enum Disclosure {
     /// to whom; while idle, that it is shared only when you ask.
     public static func indicator(capture: CaptureMode, targetApp: String?, recipients: [String], active: Bool = true,
                                  voiceLocal: Bool = false) -> String {
-        let stays = voiceLocal ? voiceStays : ""
         switch capture {
         case .screen:
             if recipients.isEmpty { return "Your screen, voice and app text stay on this Mac" }
-            if voiceLocal {
-                return active ? "Sending your screen and app text to \(list(recipients))\(stays)"
-                    : "Shared with \(list(recipients)) when you ask: your screen and app text\(stays)"
-            }
-            return active ? "Sending your screen, voice and app text to \(list(recipients))"
-                : "Shared with \(list(recipients)) when you ask: your screen, voice and app text"
+            let what = voiceLocal ? "your screen and app text" : "your screen, voice and app text"
+            return active ? "Sending \(what) to \(list(recipients))"
+                : "Shared with \(list(recipients)) when you ask: \(what)"
         case .app:
             guard let app = targetApp, !app.isEmpty else { return "Private mode: pick an app to share in Settings" }
             if recipients.isEmpty { return "Private: only \(app), and it stays on this Mac" }
-            return active ? "Private: sending only \(app) to \(list(recipients))\(stays)"
-                : "Private: \(app) only, shared with \(list(recipients)) when you ask\(stays)"
+            return active ? "Private: sending only \(app) to \(list(recipients))"
+                : "Private: \(app) only, shared with \(list(recipients)) when you ask"
         }
     }
 }

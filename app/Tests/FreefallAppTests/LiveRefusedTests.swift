@@ -51,11 +51,4 @@ import Testing
         #expect(said.full.contains("--stt") && said.full.contains("config.toml"))
         #expect(!said.full.contains("turn off") && !said.full.contains("choose Cloud"))
     }
-
-    @Test func onboardingSaysASpeechModelKeepsLiveOff() {
-        let state = onboardingState()
-        #expect(!OnboardingView(state: state, flow: .walked(to: .voice)).speechNote.contains("Live"))
-        state.speechModel = "whisper:small"
-        #expect(OnboardingView(state: state, flow: .walked(to: .voice)).speechNote.contains("Live mode stays off"))
-    }
 }

@@ -104,39 +104,26 @@ extension InputMode {
     }
 }
 
-/// 16 pt status glyph for a step or task.
+/// 16 pt status glyph for a step or task: a check, the accent dot for the
+/// step running now, a ring for waiting or to do, a red cross for a failure.
+/// No loops: the bold step text and the timer already say it is running.
 struct StepGlyph: View {
     let status: Step.Status
     var time: Double = 0
-    @ViewState private var pulsing = false
-    @Environment(\.accessibilityReduceMotion) private var reduce
 
     var body: some View {
-        let noMotion = reduce || Theme.Motion.reduce
         ZStack {
             switch status {
             case .done:
-                Circle().fill(P.canopySoft)
-                Image(systemName: "checkmark").font(.system(size: 7.5, weight: .bold)).foregroundStyle(P.canopy)
+                Image(systemName: "checkmark").font(.system(size: 9, weight: .semibold)).foregroundStyle(P.ink2)
             case .active:
-                Circle().fill(P.canopySoft)
-                Circle().fill(P.canopy).frame(width: 6, height: 6)
-                    .opacity(noMotion ? 1 : (pulsing ? 0.35 : 1))
-                    .scaleEffect(noMotion ? 1 : (pulsing ? 0.85 : 1.05))
-                    .onAppear {
-                        guard !noMotion else { return }
-                        withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
-                            pulsing = true
-                        }
-                    }
-                    .onDisappear { pulsing = false }
+                Circle().fill(P.canopy).frame(width: 7, height: 7)
             case .waiting:
-                Circle().stroke(P.hold, lineWidth: 2).padding(2)
+                Circle().stroke(P.hold, lineWidth: 1.5).padding(2.5)
             case .todo:
-                Circle().stroke(P.ink3, lineWidth: 1).padding(1.5)
+                Circle().stroke(P.ink3, lineWidth: 1).padding(3)
             case .failed:
-                Circle().fill(P.cutaway.opacity(0.14))
-                Image(systemName: "xmark").font(.system(size: 7, weight: .bold)).foregroundStyle(P.cutaway)
+                Image(systemName: "xmark").font(.system(size: 9, weight: .semibold)).foregroundStyle(P.cutaway)
             }
         }
         .frame(width: 16, height: 16)
@@ -156,12 +143,12 @@ struct SectionHeader: View {
     }
 }
 
+/// The one filled button: flat accent, no glow (the onboarding's action colour).
 struct PrimaryButton: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
     @ViewState private var hovering = false
 
-    private static let top = Color(nsColor: NSColor(hex: 0xE04A1D))
-    private static let bottom = Color(nsColor: NSColor(hex: 0xC93C12))
+    private static let fill = Color(nsColor: NSColor(hex: 0xC93C12))
     private static let pressed = Color(nsColor: NSColor(hex: 0xB1330D))
 
     func makeBody(configuration: Configuration) -> some View {
@@ -172,17 +159,13 @@ struct PrimaryButton: ButtonStyle {
             .frame(height: 28)
             .background(
                 RoundedRectangle(cornerRadius: Theme.Radius.button)
-                    .fill(LinearGradient(
-                        colors: configuration.isPressed ? [Self.bottom, Self.pressed] : [Self.top, Self.bottom],
-                        startPoint: .top, endPoint: .bottom
-                    ))
+                    .fill(configuration.isPressed ? Self.pressed : Self.fill)
                     .overlay(
                         RoundedRectangle(cornerRadius: Theme.Radius.button)
                             .fill(.white.opacity(hovering && isEnabled && !configuration.isPressed ? 0.08 : 0))
                     )
             )
-            .shadow(color: Self.bottom.opacity(isEnabled ? (hovering ? 0.42 : 0.30) : 0), radius: hovering ? 5 : 3, y: 2)
-            .opacity(isEnabled ? (configuration.isPressed ? 0.92 : 1) : 0.45)
+            .opacity(isEnabled ? 1 : 0.45)
             .onHover { hovering = $0 }
     }
 }

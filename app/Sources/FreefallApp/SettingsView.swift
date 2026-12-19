@@ -7,16 +7,16 @@ struct SettingsView: View {
     enum Pane: String, CaseIterable, Identifiable {
         case general = "General", routines = "Routines", voice = "Voice", models = "Models", safety = "Safety", shortcuts = "Shortcuts", privacy = "Privacy", about = "About"
         var id: String { rawValue }
-        var icon: (String, Color) {
+        var icon: String {
             switch self {
-            case .general: return ("gearshape.fill", .gray)
-            case .routines: return ("repeat", P.canopy)
-            case .voice: return ("mic.fill", P.canopy)
-            case .models: return ("cpu", P.sky)
-            case .safety: return ("shield.fill", P.hold)
-            case .shortcuts: return ("command", .gray)
-            case .privacy: return ("lock.fill", P.landed)
-            case .about: return ("info", .gray)
+            case .general: return "gearshape"
+            case .routines: return "repeat"
+            case .voice: return "mic"
+            case .models: return "cpu"
+            case .safety: return "shield"
+            case .shortcuts: return "command"
+            case .privacy: return "lock"
+            case .about: return "info.circle"
             }
         }
     }
@@ -40,9 +40,8 @@ struct SettingsView: View {
                 Label {
                     Text(p.rawValue).font(T.body)
                 } icon: {
-                    Image(systemName: p.icon.0).font(.system(size: 10, weight: .semibold)).foregroundStyle(.white)
-                        .frame(width: 20, height: 20)
-                        .background(RoundedRectangle(cornerRadius: 5).fill(p.icon.1.opacity(0.85)))
+                    Image(systemName: p.icon).font(.system(size: 13)).foregroundStyle(P.ink2)
+                        .frame(width: 20)
                 }
                 .tag(p)
             }
@@ -75,9 +74,14 @@ struct SettingsView: View {
     var general: some View {
         Form {
             Section(header: FormHeader("Behaviour")) {
-                LabeledContent("Input mode") {
-                    ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent).frame(width: 320)
+                // A native control like the rest of the form. Drive is listed
+                // once Safety > Allow Drive mode is on (or while it is in use).
+                Picker("Input mode", selection: $state.mode) {
+                    ForEach(InputMode.allCases.filter { $0 != .drive || state.driveConsent || state.mode == .drive }, id: \.self) {
+                        Text($0.title).tag($0)
+                    }
                 }
+                .pickerStyle(.segmented)
                 Picker("Pointer speed", selection: $state.cursorSpeed) {
                     Text("Slow").tag(Theme.Buddy.Speed.slow)
                     Text("Normal").tag(Theme.Buddy.Speed.normal)
@@ -87,27 +91,16 @@ struct SettingsView: View {
                 Toggle("Show Hop", isOn: $state.showBuddy)
                 Toggle("Have Hop follow my cursor", isOn: $state.followCursor)
                     .disabled(!state.showBuddy)
-                Text(!state.showBuddy
-                     ? "Turn on Show Hop to have Hop follow your cursor."
-                     : (state.followCursor ? "Hop listens and thinks below the camera." : "Hop stays below the camera, even during actions."))
-                    .font(T.callout).foregroundStyle(P.ink2)
             }
             Section(header: FormHeader("Drawing on screen")) {
                 Toggle(isOn: $state.drawingOn) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Let Hop draw on my screen")
-                        Text("Boxes, arrows, numbered steps, notes and written answers. Esc clears them; click one to dismiss it.")
-                            .font(T.callout).foregroundStyle(P.ink2)
+                        Text("Esc clears them").font(T.callout).foregroundStyle(P.ink2)
                     }
                 }
-                Toggle(isOn: $state.drawingsVisible) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Let the model see its drawings")
-                        Text("On: the drawings are in the screenshots, so the model can check where it drew. Private mode never includes them.")
-                            .font(T.callout).foregroundStyle(P.ink2)
-                    }
-                }
-                .disabled(!state.drawingOn)
+                Toggle("Let the model see its drawings", isOn: $state.drawingsVisible)
+                    .disabled(!state.drawingOn)
             }
             startupSection
             Section(header: FormHeader("Setup")) {
@@ -147,10 +140,8 @@ struct SettingsView: View {
                 }
             }
             Section(header: FormHeader("Saved routines")) {
-                Text("Saved only on this Mac in ~/.hop/routines.json (readable by you alone), and sent to the brain for this session only. Hop offers a routine when a task finishes in Private mode with one shared app. Every Run goes through normal safety checks, confirmations and your input mode; Guide never acts.")
-                    .font(T.callout).foregroundStyle(P.ink2)
                 if state.savedRoutines.isEmpty {
-                    Text("No saved routines yet. In Private mode, finish a task and choose Save when the popover offers its steps.")
+                    Text("None yet. Finish a task in Private mode to save one")
                         .font(T.callout).foregroundStyle(P.ink3)
                 } else {
                     ForEach(state.savedRoutines, id: \.name) { r in
@@ -207,14 +198,14 @@ struct SettingsView: View {
             }
             Stepper(value: $state.countdown, in: 1...10) {
                 VStack(alignment: .leading, spacing: 2) {
-                    HStack { Text("Countdown"); Spacer(); Text("\(state.countdown) s").font(T.mono.monospacedDigit()).foregroundStyle(P.ink2) }
-                    Text("How long a confirmation waits. If you don't choose Now, Hop does not do it.").font(T.callout).foregroundStyle(P.ink2)
+                    HStack { Text("Countdown"); Spacer(); Text("\(state.countdown) s").monospacedDigit().foregroundStyle(P.ink2) }
+                    Text("Without Now, the action is cancelled").font(T.callout).foregroundStyle(P.ink2)
                 }
             }
             Toggle(isOn: $state.driveConsent) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Allow Drive mode")
-                    Text("Drive uses your real mouse and keyboard. Press Esc twice to stop.").font(T.callout).foregroundStyle(P.ink2)
+                    Text("Uses your real mouse and keyboard").font(T.callout).foregroundStyle(P.ink2)
                 }
             }
             LabeledContent("Stop") { Text("Esc twice, always on").foregroundStyle(P.ink2) }
@@ -241,13 +232,7 @@ struct SettingsView: View {
             if let note = state.brainNote {
                 Text(note).font(T.callout).foregroundStyle(P.ink2).textSelection(.enabled)
             }
-            Toggle(isOn: $state.autoStartBrain) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Start the brain automatically")
-                    Text("When nothing answers at a local brain URL, Hop starts one with your model and keys.")
-                        .font(T.callout).foregroundStyle(P.ink2)
-                }
-            }
+            Toggle("Start the brain automatically", isOn: $state.autoStartBrain)
             LabeledContent("Provider and model") {
                 HStack {
                     Picker("", selection: Binding(get: { state.provider }, set: { name in
@@ -269,8 +254,7 @@ struct SettingsView: View {
             )) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Extra reasoning")
-                    Text("Let supported models think before acting. Better for harder tasks; slightly slower.")
-                        .font(T.callout).foregroundStyle(P.ink2)
+                    Text("Better on hard tasks, a little slower").font(T.callout).foregroundStyle(P.ink2)
                 }
             }
             if state.reasoningEffort.isEnabled {
@@ -337,9 +321,7 @@ struct SettingsView: View {
                         }.disabled(!keyDraft.canSave)
                     }
                 }
-                if keyDraft.saveFailed { Text("Could not save to Keychain. Try again.").foregroundStyle(.red) }
-                Text("Keys stay in your login Keychain. Hop hands the selected model's key (and the OpenAI key, for voice) only to the brain it starts on this Mac, as that process's environment: never over the network, never to files or logs. Saving a key or changing the model restarts that brain. A brain you start yourself, or a remote one, uses its own environment.")
-                    .font(T.callout).foregroundStyle(P.ink2)
+                if keyDraft.saveFailed { Text("Could not save to Keychain. Try again").foregroundStyle(P.cutaway) }
             }
         }
     }
@@ -359,23 +341,10 @@ struct SettingsView: View {
                         ForEach(Self.appChoices(state.privateApp), id: \.self) { Text($0).tag($0) }
                     }
                 }
-                Text(state.sendingText + ".").font(T.callout).foregroundStyle(P.ink2)
-                Text(state.captureMode == .screen
-                     ? "Every window on the display you are using streams to the model while Hop runs, plus your voice and the text of the app you are using."
-                     : "Only that app's windows are sent; everything else is blacked out, and Hop reads and acts in that app only.")
-                    .font(T.callout).foregroundStyle(P.ink2)
-                if state.companion.memoryEnabled {
-                    Text(state.shownRecipients.isEmpty ? Disclosure.memoryLocal : Disclosure.memorySent)
-                        .font(T.callout).foregroundStyle(P.ink2)
-                }
-                if appNotes.answer.enabled, !appNotes.answer.apps.isEmpty {
-                    Text(Disclosure.appNotesLine(recipient: state.notesRecipient))
-                        .font(T.callout).foregroundStyle(P.ink2)
-                }
+                Text(state.sendingText).font(T.callout).foregroundStyle(P.ink2)
             }
             Section(header: FormHeader("What the model sees")) {
                 Toggle("Let the model see Hop", isOn: $state.letModelSeeFreefall)
-                Text("Off: Hop, pills and popover are hidden from screen capture.").font(T.callout).foregroundStyle(P.ink2)
             }
             memorySection
             appNotesSection
@@ -458,8 +427,6 @@ struct SettingsView: View {
                 }
                 LabeledContent("Confirm / cancel") { Text("Esc to cancel · click Now to approve").font(T.callout).foregroundStyle(P.ink2) }
                 if let note = state.shortcutNote { Text(note).font(T.callout).foregroundStyle(P.cutaway) }
-                Text("Esc twice always stops everything and cannot be changed. Shortcuts macOS already uses (Spotlight, screenshots, app switching and others) are refused.")
-                    .font(T.callout).foregroundStyle(P.ink2)
                 if state.companion.talk != .defaultTalk {
                     Button("Restore ⌃Space") { state.companion.talk = .defaultTalk }.buttonStyle(LinkButton())
                 }
@@ -480,16 +447,7 @@ struct SettingsView: View {
                         Text("Not connected (system default)").tag(uid)
                     }
                 }
-                LabeledContent("Format") { Text("24 kHz mono, 40 ms chunks").font(T.mono).foregroundStyle(P.ink2) }
-                Text("Push to talk opens the microphone while you hold the keys. Live and voice activation keep it open. An unplugged microphone falls back to the system default.")
-                    .font(T.callout).foregroundStyle(P.ink2)
-                Toggle(isOn: $state.earconsEnabled) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Audio cues")
-                        Text("Short subtle sounds when Hop wakes, finishes listening, or needs attention.")
-                            .font(T.callout).foregroundStyle(P.ink2)
-                    }
-                }
+                Toggle("Sounds when Hop wakes and listens", isOn: $state.earconsEnabled)
             }
             if WakeModel.directory != nil {
                 VoiceActivationSection(state: state)
@@ -498,11 +456,11 @@ struct SettingsView: View {
                 Toggle(isOn: Binding(get: { state.voiceLocal }, set: { on in state.setVoiceLocal(on) })) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Voice stays on this Mac")
-                        Text("Your speech is turned into text by a Whisper server on this Mac (\(BrainLaunch.Voice.localURL)), never sent to a cloud service. The text of your request still goes to the model you picked. Live mode stays off while this is on, because it streams your voice to its model. Set up the server once: the README section Voice that stays on your Mac.")
+                        Text("Uses a Whisper server at \(BrainLaunch.Voice.localURL). Live stays off")
                             .font(T.callout).foregroundStyle(P.ink2)
                         if let m = LocalSpeechModel.named(state.speechModel) {
                             // The model wins over this switch, so off here does not mean Live can start.
-                            Text("\(m.name) is picked below, in Speech recognition. Live mode stays off while it is, even with this switch off.")
+                            Text("\(m.name) below keeps Live off too")
                                 .font(T.callout).foregroundStyle(P.ink2)
                         }
                     }
@@ -513,18 +471,10 @@ struct SettingsView: View {
                 })) {
                     ForEach(BrainLaunch.Voice.languages, id: \.code) { Text($0.name).tag($0.code) }
                 }
-                Text("The language you speak. It goes to speech to text and tells the model how to read your request. Applies to the brain Hop starts.")
-                    .font(T.callout).foregroundStyle(P.ink2)
             }
             SpeechRecognitionSection(state: state)
             Section(header: FormHeader("Spoken replies")) {
-                Toggle(isOn: $state.voiceOn) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Speak replies")
-                        Text("Off by default. Answers are always written on screen; this reads them out loud too.")
-                            .font(T.callout).foregroundStyle(P.ink2)
-                    }
-                }
+                Toggle("Read answers out loud", isOn: $state.voiceOn)
                 Picker("Voice engine", selection: $state.voiceEngine) {
                     Text("On this Mac").tag(SpeechSettings.Engine.system)
                     Text("OpenAI (cloud)").tag(SpeechSettings.Engine.openai)
@@ -554,12 +504,10 @@ struct SettingsView: View {
                         .accessibilityHint("Speaks one sample line in the chosen voice. No microphone needed.")
                 }
                 .disabled(!state.voiceOn)
-                Text(state.voiceEngine == .system
-                     ? "Spoken on this Mac: no key, nothing leaves your computer. The talk keys or Esc stop it at once."
-                     : (KeychainStore.has(account: "OPENAI_API_KEY")
-                        ? "Each reply's text goes to OpenAI with your OpenAI key and plays as it streams. The talk keys or Esc stop it at once."
-                        : "Needs an OpenAI key (Settings > Models). Until then replies are spoken on this Mac."))
-                    .font(T.callout).foregroundStyle(P.ink2)
+                if state.voiceEngine == .openai && !KeychainStore.has(account: "OPENAI_API_KEY") {
+                    Text("Needs an OpenAI key in Models. Until then it speaks on this Mac")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                }
             }
         }
         .onAppear { microphoneList = state.microphones.inputDevices() }
@@ -576,13 +524,7 @@ struct SettingsView: View {
                 launchNote = state.loginItem.note
             }))
             if let launchNote { Text(launchNote).font(T.callout).foregroundStyle(P.ink2) }
-            Toggle(isOn: $state.updateDaily) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Check for updates once a day")
-                    Text("Asks GitHub for a newer signed release and only tells you; nothing downloads without your OK. Off: Hop checks only when you pick Check for Updates in the menu-bar icon's right-click menu.")
-                        .font(T.callout).foregroundStyle(P.ink2)
-                }
-            }
+            Toggle("Check for updates once a day", isOn: $state.updateDaily)
         }
         .onAppear {
             launchAtLogin = state.loginItem.isOn
@@ -597,12 +539,11 @@ struct SettingsView: View {
             Toggle(isOn: $state.companion.memoryEnabled) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Remember my recent tasks and preferences")
-                    Text("Kept only on this Mac in ~/.hop/memory.json (readable by you alone). A short summary goes to the model you picked with each request, so it plans with your context. Nothing else leaves the Mac.")
-                        .font(T.callout).foregroundStyle(P.ink2)
+                    Text("Kept in ~/.hop/memory.json").font(T.callout).foregroundStyle(P.ink2)
                 }
             }
             if memoryContents.isEmpty {
-                Text("Nothing remembered yet.").font(T.callout).foregroundStyle(P.ink3)
+                Text("Nothing remembered yet").font(T.callout).foregroundStyle(P.ink3)
             } else {
                 ForEach(memoryContents.preferences) { e in
                     LabeledContent("Preference") { Text(e.text).font(T.callout).lineLimit(2).textSelection(.enabled) }
@@ -624,11 +565,10 @@ struct SettingsView: View {
     /// only while that app is the one Freefall works in or the one in front.
     var appNotesSection: some View {
         Section(header: FormHeader("Notes for one app")) {
-            Text("Instructions the model follows in one app only, such as how to sign emails in your mail app. An app's notes are sent only with requests while that app is the one Hop works in or the one in front, never for other apps. They never turn confirmations off.")
+            Text("Instructions for one app, such as how to sign emails in Mail")
                 .font(T.callout).foregroundStyle(P.ink2)
-            Text(Disclosure.appNotesLine(recipient: state.notesRecipient)).font(T.callout).foregroundStyle(P.ink2)
             if !appNotes.answer.enabled {
-                Text("Notes are off in the brain's config (app_notes = false), so none are sent.")
+                Text("Off in the brain's config (app_notes = false)")
                     .font(T.callout).foregroundStyle(P.ink3)
             }
             ForEach(appNotes.answer.appNames, id: \.self) { app in
@@ -683,16 +623,16 @@ struct SettingsView: View {
                     DropMark(size: 36)
                     VStack(alignment: .leading) {
                         Text("Hop").font(T.title)
-                        Text("Version \(Freefall.version). Open source, model-agnostic.").font(T.callout).foregroundStyle(P.ink2)
+                        Text("Version \(Freefall.version)").font(T.callout).foregroundStyle(P.ink2)
                     }
                 }
             }
             Section(header: FormHeader("Something not working?")) {
                 HStack {
                     Button("Copy a report") { reportNote = state.pasteboard.write(state.diagnosticReport()) ? "Copied" : "Could not copy" }
+                        .help(DiagnosticReport.contents)
                     if let reportNote { Text(reportNote).font(T.caption).foregroundStyle(P.ink2) }
                 }
-                Text(DiagnosticReport.contents).font(T.callout).foregroundStyle(P.ink2)
             }
         }
     }
@@ -709,9 +649,9 @@ private struct VoiceActivationSection: View {
             Group {
                 switch state.wakeStatus {
                 case .off:
-                    Text("Say “Hop” to bring up Hop, or choose one to four English words.")
+                    Text("One to four English words")
                 case .starting:
-                    Text("Starting on this Mac…")
+                    Text("Starting…")
                 case .paused:
                     Text("Paused. Finish Live or push to talk, or reconnect. After Esc twice, use the talk shortcut to resume.")
                 case .armed:
@@ -724,8 +664,6 @@ private struct VoiceActivationSection: View {
                 }
             }
             .font(T.callout).foregroundStyle(P.ink2)
-            Text("Detection runs on this Mac. After a match, your speech goes to your usual speech service and a pause submits it. Nearby voices can trigger requests too. Live takes over the microphone while it’s on.")
-                .font(T.callout).foregroundStyle(P.ink2)
         }
     }
 }

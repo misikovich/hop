@@ -162,7 +162,7 @@ struct PopoverView: View {
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: Theme.Radius.card).fill(P.surfaceSunken))
-        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.card).stroke(P.canopy.opacity(0.35), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.card).stroke(P.hairline, lineWidth: 0.5))
         .accessibilityElement(children: .contain)
     }
 
@@ -186,7 +186,7 @@ struct PopoverView: View {
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: Theme.Radius.card).fill(P.surfaceSunken))
-        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.card).stroke(P.hold.opacity(0.6), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.card).stroke(P.hairline, lineWidth: 0.5))
         .onAppear { if state.chatgptSignIn == .unchecked { state.checkChatGPTPlan() } }
     }
 
@@ -205,12 +205,14 @@ struct PopoverView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .combine)
             }
-            HStack(spacing: 5) {
-                Circle().fill(statusText.1).frame(width: 6, height: 6)
-                Text(statusText.0).font(T.caption).foregroundStyle(P.ink2)
+            if !state.showBuddy || state.status != .connected {
+                HStack(spacing: 6) {
+                    Circle().fill(statusText.1).frame(width: 6, height: 6)
+                    Text(statusText.0).font(T.caption).foregroundStyle(P.ink2)
+                }
+                .accessibilityElement(children: .combine)
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
-            .accessibilityElement(children: .combine)
-            .frame(maxWidth: .infinity, alignment: .trailing)
         }
     }
 
@@ -220,10 +222,10 @@ struct PopoverView: View {
             Button { state.listening ? state.stopListening() : state.startListening(handsFree: true) } label: {
                 ZStack {
                     RoundedRectangle(cornerRadius: Theme.Radius.segment)
-                        .fill(P.cloudAccent.opacity(state.listening ? 1 : 0.12))
-                    Image(systemName: state.listening ? "waveform" : "mic.fill")
+                        .fill(state.listening ? P.cloudAccent : Color.clear)
+                    Image(systemName: state.listening ? "waveform" : "mic")
                         .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(state.listening ? P.surface : P.cloudAccent)
+                        .foregroundStyle(state.listening ? P.surface : P.ink2)
                 }
                 .frame(width: 28, height: 28)
             }
@@ -265,16 +267,14 @@ struct PopoverView: View {
         return "Listening… release \(state.companion.talk.display) to send"
     }
 
-    /// The talk shortcut, in words, right under the field (users asked for a
-    /// shortcut that already existed), plus the instant commands.
+    /// The talk shortcut, right under the field (users asked for a shortcut
+    /// that already existed).
     var talkHint: some View {
         HStack(spacing: 6) {
             Text("Hold").font(T.caption).foregroundStyle(P.ink2)
             Keycap(text: state.companion.talk.display)
             Text("to talk from any app").font(T.caption).foregroundStyle(P.ink2)
-            Spacer(minLength: 4)
-            Text("Instant: \u{201C}scroll down\u{201D}").font(T.caption).foregroundStyle(P.ink3).lineLimit(1)
-                .help("Instant commands need no model: " + Freefall.instantExamples.joined(separator: ", "))
+            Spacer(minLength: 0)
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Talk shortcut: hold \(state.companion.talk.words), from any app")
@@ -298,7 +298,7 @@ struct PopoverView: View {
     /// The opt-in daily check found a newer release: it only tells, the user downloads.
     func updateNotice(_ note: String) -> some View {
         HStack(alignment: .top, spacing: 6) {
-            Image(systemName: "arrow.down.circle").font(.system(size: 10)).foregroundStyle(P.sky)
+            Image(systemName: "arrow.down.circle").font(.system(size: 10)).foregroundStyle(P.ink2)
             Text(note).font(T.caption).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             Button("Download…") { state.openUpdate() }.buttonStyle(LinkButton())
@@ -310,24 +310,26 @@ struct PopoverView: View {
     /// Live: always-on voice + screen session (README: Live mode).
     var liveToggle: some View {
         HStack(spacing: 8) {
-            Circle().fill(state.live ? P.cloudAccent : P.ink3).frame(width: 6, height: 6)
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text("Live").font(T.label).foregroundStyle(P.ink)
-                Text(state.live ? (state.liveDetail ?? "Listening and watching") : "Talk while it watches and acts")
-                    .font(T.caption).foregroundStyle(P.ink2).lineLimit(1)
+                if state.live {
+                    Text(state.liveDetail ?? "Listening and watching")
+                        .font(T.caption).foregroundStyle(P.ink2).lineLimit(1)
+                }
             }
             Spacer()
             Toggle("", isOn: Binding(get: { state.live }, set: { state.setLive($0) }))
-                .toggleStyle(CanopySwitch(tint: P.cloudAccent)).labelsHidden().frame(width: 32)
+                .toggleStyle(CanopySwitch()).labelsHidden().frame(width: 32)
                 .accessibilityLabel("Live mode")
+                .help("Talk while it watches and acts")
         }
     }
 
-    private var wakeDetail: String {
+    private var wakeDetail: String? {
         switch state.wakeStatus {
-        case .off: return state.wakeEnabled ? "Connecting…" : "Say “\(state.wakePhrase)” to bring up Hop"
-        case .starting: return "Starting on this Mac…"
-        case .armed: return state.wakePhrase
+        case .off: return state.wakeEnabled ? "Connecting…" : nil
+        case .starting: return "Starting…"
+        case .armed: return nil
         case .listening: return "Listening for your request…"
         case .failed(let message): return message
         case .paused:
@@ -339,12 +341,12 @@ struct PopoverView: View {
 
     private var wakeToggle: some View {
         HStack(spacing: 8) {
-            Image(systemName: state.wakeEnabled ? "waveform" : "mic.slash")
-                .foregroundStyle(state.wakeEnabled ? P.cloudAccent : P.ink3)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Voice activation").font(T.label).foregroundStyle(P.ink)
-                Text(wakeDetail).font(T.caption).foregroundStyle(P.ink2)
-                    .fixedSize(horizontal: false, vertical: true)
+                if let detail = wakeDetail {
+                    Text(detail).font(T.caption).foregroundStyle(P.ink2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             Spacer(minLength: 4)
             if case .failed = state.wakeStatus {
@@ -353,25 +355,26 @@ struct PopoverView: View {
                 Button("Connect") { state.connect() }.buttonStyle(LinkButton())
             }
             Toggle("", isOn: Binding(get: { state.wakeEnabled }, set: state.setWake))
-                .toggleStyle(CanopySwitch(tint: P.cloudAccent)).labelsHidden().frame(width: 32)
+                .toggleStyle(CanopySwitch()).labelsHidden().frame(width: 32)
                 .accessibilityLabel("Voice activation")
-                .accessibilityValue(wakeDetail)
+                .accessibilityValue(wakeDetail ?? (state.wakeEnabled ? "Listening for \(state.wakePhrase)" : "Off"))
+                .help("Say \u{201C}\(state.wakePhrase)\u{201D} to bring up Hop")
         }
     }
 
     var mode: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 8) {
             if WakeModel.directory != nil {
-                wakeToggle.padding(.bottom, 3)
+                wakeToggle
             }
             if state.live || !(state.voiceKeptLocal || state.voiceStaysLocal) {
-                liveToggle.padding(.bottom, 3)
+                liveToggle
             }
             ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent)
-            Text(BrainLaunch.provider(named: state.provider).scripted && state.mode != .guide
-                 ? "The Demo model always runs as a dry run (or Guide): it plans and clicks nothing."
-                 : state.mode.note).font(T.callout).foregroundStyle(P.ink2)
-                .animation(Theme.Motion.snappy, value: state.mode)
+            if BrainLaunch.provider(named: state.provider).scripted && state.mode != .guide {
+                Text("The Demo model only plans. It clicks nothing")
+                    .font(T.callout).foregroundStyle(P.ink2)
+            }
         }
     }
 
@@ -430,17 +433,15 @@ struct PopoverView: View {
                     HStack {
                         Text(t.title).font(T.headline).foregroundStyle(P.ink).lineLimit(1)
                         Spacer()
-                        Text(elapsed(t.duration)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink2)
+                        Text(elapsed(t.duration)).font(T.callout.monospacedDigit()).foregroundStyle(P.ink2)
                         Button { state.stop() } label: {
-                            HStack(spacing: 4) {
+                            HStack(spacing: 6) {
                                 RoundedRectangle(cornerRadius: 1.5).fill(P.cutaway).frame(width: 7, height: 7)
-                                Text("Stop").font(T.label).foregroundStyle(P.ink)
+                                Text("Stop")
                             }
-                            .padding(.horizontal, 7).frame(height: 22)
-                            .background(Capsule().fill(P.surface))
-                            .overlay(Capsule().stroke(P.hairlineStrong, lineWidth: 0.5))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(SecondaryButton())
+                        .fixedSize()
                         .accessibilityLabel("Stop task")
                     }
                     .padding(.bottom, 8)
@@ -449,7 +450,8 @@ struct PopoverView: View {
                     // push Recent away. History keeps every step.
                     let shown = t.steps.suffix(Self.stepsShown)
                     if t.steps.count > shown.count {
-                        Text("\(t.steps.count - shown.count) earlier steps")
+                        let earlier = t.steps.count - shown.count
+                        Text("\(earlier) earlier step\(earlier == 1 ? "" : "s")")
                             .font(T.caption).foregroundStyle(P.ink3).padding(.leading, 24).frame(height: 18)
                     }
                     ZStack(alignment: .topLeading) {
@@ -462,7 +464,7 @@ struct PopoverView: View {
                         }
                     }
                     if shown.contains(where: { $0.status == .waiting }) {
-                        LiveConfirmBanner(model: state.overlay.model, fallbackSeconds: state.countdown)
+                        LiveConfirmBanner(model: state.overlay.model)
                             .padding(.top, 8)
                     }
                 }
@@ -492,7 +494,7 @@ struct PopoverView: View {
 
     var recent: some View {
         VStack(alignment: .leading, spacing: 6) {
-            SectionHeader(text: "Recent", trailing: AnyView(Button("See all", action: openHistory).buttonStyle(LinkButton())))
+            SectionHeader(text: "Recent")
             if state.recent.isEmpty {
                 Text("Nothing yet. Ask for something above.").font(T.callout).foregroundStyle(P.ink2).frame(height: 26)
             }
@@ -534,14 +536,15 @@ private struct WaitingCountdownText: View {
     var body: some View {
         let seconds = model.confirm.map { max(0, Int(ceil($0.remaining(at: BuddyModel.now)))) } ?? fallbackSeconds
         Text("in \(seconds) s")
-            .font(T.mono.monospacedDigit())
+            .font(T.callout.monospacedDigit())
             .foregroundStyle(P.hold)
     }
 }
 
+/// The pending confirmation with its buttons. Before the overlay has it,
+/// the waiting step's own countdown is enough.
 private struct LiveConfirmBanner: View {
     @ObservedObject var model: BuddyModel
-    let fallbackSeconds: Int
 
     var body: some View {
         if let confirm = model.confirm {
@@ -550,7 +553,7 @@ private struct LiveConfirmBanner: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(confirm.summary.isEmpty ? "Confirm action" : confirm.summary)
                         .font(T.label).foregroundStyle(P.ink).lineLimit(1)
-                    Text("Cancels automatically in \(remaining) s")
+                    Text("Cancels in \(remaining) s")
                         .font(T.caption.monospacedDigit()).foregroundStyle(P.hold)
                 }
                 Spacer(minLength: 4)
@@ -564,18 +567,8 @@ private struct LiveConfirmBanner: View {
                 .buttonStyle(PrimaryButton())
             }
             .padding(8)
-            .background(RoundedRectangle(cornerRadius: Theme.Radius.field).fill(P.hold.opacity(0.10)))
-            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.field).stroke(P.hold.opacity(0.45), lineWidth: 1))
-        } else {
-            HStack(spacing: 8) {
-                Text("Waiting to confirm (\(fallbackSeconds) s)")
-                    .font(T.caption.monospacedDigit()).foregroundStyle(P.hold)
-                Spacer(minLength: 4)
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .background(RoundedRectangle(cornerRadius: Theme.Radius.field).fill(P.hold.opacity(0.08)))
-            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.field).stroke(P.hold.opacity(0.35), lineWidth: 1))
+            .background(RoundedRectangle(cornerRadius: Theme.Radius.field).fill(P.surface))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.field).stroke(P.hairlineStrong, lineWidth: 0.5))
         }
     }
 }
@@ -592,8 +585,7 @@ private struct RecentTaskRow: View {
                 StepGlyph(status: task.landed ? .done : .failed)
                 Text(task.title).font(T.body).foregroundStyle(P.ink).lineLimit(1).truncationMode(.middle)
                 Spacer()
-                Text(formatDuration(task.duration)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink3)
-                Text(agoText).font(T.caption).foregroundStyle(P.ink3).frame(width: 34, alignment: .trailing)
+                Text(agoText).font(T.callout.monospacedDigit()).foregroundStyle(P.ink3)
             }
             .padding(.horizontal, 6)
             .frame(height: 26)

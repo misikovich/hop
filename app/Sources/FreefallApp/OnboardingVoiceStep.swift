@@ -43,17 +43,19 @@ extension OnboardingView {
                     .buttonStyle(OBSecondaryButton())
                     .obControl("Play a test reply", hint: "Speaks one sample line in the chosen voice. No microphone needed.")
                 }
-                Text(voiceNote).font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
+                if let note = voiceNote {
+                    Text(note).font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
+                }
             }
             }
         }
         .onAppear { if !isStatic { speech.refresh() } }
     }
 
-    var voiceNote: String {
-        if state.voiceEngine == .system { return "Spoken on this Mac. Nothing leaves it" }
-        return state.keyIsSaved("OPENAI_API_KEY")
-            ? "Each reply's text goes to OpenAI" : "Needs an OpenAI key. Until then it speaks on this Mac"
+    /// Only when the pick cannot work yet: OpenAI voices with no OpenAI key.
+    var voiceNote: String? {
+        state.voiceEngine == .openai && !state.keyIsSaved("OPENAI_API_KEY")
+            ? "Needs an OpenAI key. Until then it speaks on this Mac" : nil
     }
 
     // MARK: Speech to text
@@ -79,14 +81,7 @@ extension OnboardingView {
             }
             .background(RoundedRectangle(cornerRadius: 12).fill(OB.card))
             .overlay(RoundedRectangle(cornerRadius: 12).stroke(OB.line, lineWidth: 1))
-            Text(speechNote).font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
         }
-    }
-
-    var speechNote: String {
-        state.speechModel.isEmpty
-            ? "Nothing downloads until you pick one. You can also choose later in Settings > Voice"
-            : "Your voice stays on this Mac, so Live mode stays off. The words still go to your model"
     }
 
     func speechRow(_ m: LocalSpeechModel) -> some View {
@@ -149,10 +144,9 @@ extension OnboardingView {
     var cloudRow: some View {
         let on = state.speechModel.isEmpty
         return HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 8) {
                 Text("Cloud").font(.system(.body, weight: .medium)).foregroundStyle(OB.ink)
-                Text("No download. Your voice goes with each request to the companies you agreed to")
-                    .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
+                Text("No download").font(.callout).foregroundStyle(OB.ink2)
             }
             .accessibilityElement(children: .combine)
             Spacer(minLength: 8)

@@ -67,7 +67,7 @@ public enum Theme {
 
     public enum Radius {
         public static let bubble: CGFloat = 14, popover: CGFloat = 14, window: CGFloat = 12, card: CGFloat = 10
-        public static let field: CGFloat = 8, button: CGFloat = 7, segment: CGFloat = 7, keycap: CGFloat = 8
+        public static let field: CGFloat = 8, button: CGFloat = 8, segment: CGFloat = 7, keycap: CGFloat = 8
     }
 
     public enum Space {

@@ -89,7 +89,7 @@ extension AppState {
 
 /// The planner benchmark's picks for a provider, one line each: best
 /// overall, best value and best local, with the numbers and why; or "not
-/// measured yet". Settings > Models and onboarding's model page.
+/// measured yet". Settings > Models.
 struct ModelPicksNote: View {
     let provider: String
     /// The model in use; a provider with no picks shows its measured result.
@@ -102,12 +102,21 @@ struct ModelPicksNote: View {
         return picks.lines(vendor: p.vendor, providerName: p.name, model: model ?? p.defaultModel)
     }
 
+    /// "Best overall: anthropic/claude-haiku-5.5": the measured picks by
+    /// name, without the numbers (those are in the tooltip).
+    var shortLines: [String] {
+        lines.filter { !$0.hasSuffix("not measured yet.") }
+            .map { $0.components(separatedBy: " (").first ?? $0 }
+            .map { $0.hasSuffix(".") ? String($0.dropLast()) : $0 }
+    }
+
     var body: some View {
-        if !lines.isEmpty {
+        if !shortLines.isEmpty {
             VStack(alignment: .leading, spacing: 2) {
-                ForEach(lines, id: \.self) { Text($0) }
+                ForEach(shortLines, id: \.self) { Text($0) }
             }
             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            .help(lines.joined(separator: "\n"))
             .accessibilityElement(children: .combine)
         }
     }

@@ -382,12 +382,17 @@ enum AppWindows {
             view = AnyView(PopoverView(state: state).background(.regularMaterial))
         }
         let host = NSHostingController(rootView: view)
+        // The onboarding page is a fixed size drawn under the hidden title
+        // bar. Sized by SwiftUI, the window also counted the bar's height and
+        // showed it as a band below the footer, so its size is set here.
+        if name == "onboarding" { host.sizingOptions = [] }
         let w = NSWindow(contentViewController: host)
         w.styleMask = style
         w.title = title
         if name == "onboarding" {
             w.titlebarAppearsTransparent = true
             w.titleVisibility = .hidden
+            w.setContentSize(OnboardingView.size)
         }
         if name == "settings" || name == "history" {
             // Quiet chrome like the mock: no visible title, content runs under the bar.
