@@ -64,13 +64,13 @@ def test_pause_then_release_uses_the_early_transcript():
         stt = CountingSTT()
         early = EarlyTranscriber(stt, RATE)
         speech = voiced(600)
-        feed_all(early, speech, quiet(400))
+        feed_all(early, speech, quiet(450))
         assert early.stats.started == 1
         assert await early.take() == "search for jev"
         # Transcribed once, as soon as the pause was long enough: the speech
-        # and the 250 ms of quiet that showed the pause, not the rest.
+        # and the 400 ms of quiet that showed the pause, not the rest.
         assert len(stt.calls) == 1
-        assert len(speech) < stt.calls[0] < len(speech) + len(quiet(400))
+        assert len(speech) < stt.calls[0] < len(speech) + len(quiet(450))
         assert early.stats.used == 1
 
     asyncio.run(run())
@@ -80,7 +80,7 @@ def test_speaking_again_after_the_pause_discards_the_early_transcript():
     async def run():
         stt = CountingSTT()
         early = EarlyTranscriber(stt, RATE)
-        feed_all(early, voiced(600), quiet(300), voiced(400))
+        feed_all(early, voiced(600), quiet(450), voiced(400))
         assert early.stats.started == 1 and early.stats.discarded == 1
         assert await early.take() is None
 
@@ -98,8 +98,8 @@ def test_a_soft_last_word_over_a_fan_drops_the_early_transcript():
         stt = CountingSTT()
         early = EarlyTranscriber(stt, RATE)
         fan = lambda ms: tone(ms, -48, hz=120)  # noqa: E731
-        audio = feed_all(early, fan(1000), tone(800, -30), fan(500), tone(600, -40), fan(400))
-        assert len(audio) == 158_400
+        audio = feed_all(early, fan(1000), tone(800, -30), fan(500), tone(600, -40), fan(450))
+        assert len(audio) == 160_800
         assert early.stats.started >= 1 and early.stats.discarded >= 1
         # The first run was dropped as soon as the soft word arrived; the
         # quiet fan after it is a pause of its own, so a fresh run covers the
@@ -128,7 +128,7 @@ def test_a_soft_last_word_in_a_quiet_room_drops_the_early_transcript():
     async def run():
         stt = CountingSTT()
         early = EarlyTranscriber(stt, RATE)
-        audio = feed_all(early, quiet(300), tone(800, -30), quiet(400), tone(500, -50), quiet(300))
+        audio = feed_all(early, quiet(300), tone(800, -30), quiet(450), tone(500, -50), quiet(450))
         assert early.stats.discarded >= 1
         assert await early.take() == "search for jev"
         assert stt.calls and len(audio) - 10_000 < stt.calls[-1] <= len(audio)
@@ -140,9 +140,9 @@ def test_a_second_pause_starts_a_new_early_run():
     async def run():
         stt = CountingSTT()
         early = EarlyTranscriber(stt, RATE)
-        feed_all(early, voiced(500), quiet(300))
+        feed_all(early, voiced(500), quiet(450))
         await asyncio.sleep(0.01)  # the first run finishes
-        feed_all(early, voiced(400), quiet(300))
+        feed_all(early, voiced(400), quiet(450))
         assert early.stats.started == 2
         assert await early.take() == "search for jev"
 
@@ -163,7 +163,7 @@ def test_silence_alone_never_starts_a_transcription():
 def test_a_failed_early_run_falls_back_to_the_full_transcription():
     async def run():
         early = EarlyTranscriber(CountingSTT(fail=True), RATE)
-        feed_all(early, voiced(500), quiet(300))
+        feed_all(early, voiced(500), quiet(450))
         assert await early.take() is None
 
     asyncio.run(run())
@@ -171,7 +171,7 @@ def test_a_failed_early_run_falls_back_to_the_full_transcription():
 
 def test_no_event_loop_means_no_early_run():
     early = EarlyTranscriber(CountingSTT(), RATE)
-    feed_all(early, voiced(500), quiet(300))
+    feed_all(early, voiced(500), quiet(450))
     assert early.stats.started == 0
 
 
@@ -212,7 +212,7 @@ def test_push_to_talk_is_transcribed_once_when_the_release_comes_after_a_pause(m
         async with client() as (ws, s):
             s.cfg.stt_early = "on"
             seq = 1
-            for chunk in (voiced(600), quiet(400)):
+            for chunk in (voiced(600), quiet(450)):
                 for i in range(0, len(chunk), 960):
                     await ws.send(HEADER.pack(2, 0, seq) + chunk[i : i + 960])
                     seq += 1
@@ -233,7 +233,7 @@ def test_push_to_talk_that_continues_after_a_pause_is_transcribed_in_full(monkey
             s.cfg.stt_early = "on"
             seq = 1
             total = 0
-            for chunk in (voiced(500), quiet(300), voiced(400)):
+            for chunk in (voiced(500), quiet(450), voiced(400)):
                 total += len(chunk)
                 for i in range(0, len(chunk), 960):
                     await ws.send(HEADER.pack(2, 0, seq) + chunk[i : i + 960])
@@ -301,7 +301,7 @@ def test_nothing_is_planned_or_run_before_push_to_talk_is_released(monkeypatch):
         async with client() as (ws, s):
             s.cfg.stt_early = "on"
             seq = 1
-            for chunk in (voiced(600), quiet(400)):
+            for chunk in (voiced(600), quiet(450)):
                 for i in range(0, len(chunk), 960):
                     await ws.send(HEADER.pack(2, 0, seq) + chunk[i : i + 960])
                     seq += 1
@@ -332,7 +332,7 @@ def test_a_dropped_recording_never_uses_its_early_transcript(monkeypatch):
         async with client() as (ws, s):
             s.cfg.stt_early = "on"
             seq = 1
-            for chunk in (voiced(600), quiet(400)):
+            for chunk in (voiced(600), quiet(450)):
                 for i in range(0, len(chunk), 960):
                     await ws.send(HEADER.pack(2, 0, seq) + chunk[i : i + 960])
                     seq += 1

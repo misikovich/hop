@@ -12,11 +12,16 @@ from .base import Frame, Message, ProviderError
 from .openai_compatible import OpenAICompatibleProvider
 
 
+_DEEPSEEK_HEADROOM = {"low": 2048, "medium": 4096, "high": 8192}
+
+
 class DeepSeekProvider(OpenAICompatibleProvider):
     vendor = "deepseek"
 
-    def __init__(self, model: str, api_key: str | None, base_url: str):
+    def __init__(self, model: str, api_key: str | None, base_url: str, reasoning_effort: str = ""):
         super().__init__(model, api_key, base_url)
+        # Keep top-level reasoning_effort unset; DeepSeek uses `thinking`.
+        self._thinking_effort = (reasoning_effort or "").strip().lower()
         # Asked for pixels, deepseek-flash often misses vertically; on the
         # 0-1000 grid it lands on the target.
         self.coordinate_space = NORM1000
@@ -27,12 +32,21 @@ class DeepSeekProvider(OpenAICompatibleProvider):
         return super().headers()
 
     def payload(self, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
-        p = super().payload(messages, images, max_tokens)
-        # Thinking is on by default at high effort. It would delay the first
-        # command and can use up max_tokens before any command is written.
-        p["thinking"] = {"type": "disabled"}
+        if headroom := _DEEPSEEK_HEADROOM.get(self._thinking_effort):
+            p = super().payload(messages, images, max_tokens + headroom)
+            p["thinking"] = {"type": "enabled"}
+        else:
+            p = super().payload(messages, images, max_tokens)
+            # Thinking is on by default at high effort. It would delay the first
+            # command and can use up max_tokens before any command is written.
+            p["thinking"] = {"type": "disabled"}
         return p
 
 
 def create(model: str, config) -> DeepSeekProvider:
-    return DeepSeekProvider(model, config.api_key("deepseek"), config.base_url("deepseek"))
+    return DeepSeekProvider(
+        model,
+        config.api_key("deepseek"),
+        config.base_url("deepseek"),
+        reasoning_effort=config.reasoning_effort,
+    )

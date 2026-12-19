@@ -9,7 +9,9 @@ import FreefallCore
 /// listed; elements whose top-left is not on the frame are skipped.
 public enum ElementReader {
     /// Roles the model acts on directly (listed first).
-    static let actionable: Set<String> = AXNode.textRoles.union(AXNode.pressRoles).union(["AXCell", "AXRow"])
+    static let actionable: Set<String> = AXNode.textRoles.union(AXNode.pressRoles).union([
+        "AXCell", "AXRow", "AXSlider", "AXIncrementor", "AXColorWell",
+    ])
 
     public static func snapshot(_ n: AXNode) -> ElementSnapshot? {
         let role = n.role
@@ -20,12 +22,14 @@ public enum ElementReader {
     }
 
     /// The numbered table for one frame: actionable and enabled first, at most `limit`.
+    /// Reuses the batched attribute snapshot collected by `AXSearch.collectSnapshots`
+    /// so no element triggers a duplicate set of Mach IPC reads.
     public static func table(of app: NSRunningApplication?, mapping: Mapping?, limit: Int = ElementOrdering.defaultLimit)
         -> (entries: [ElementEntry<AXNode>], truncated: Bool)
     {
-        let (_, found) = AXSearch.collect(of: app, mapping: mapping, limit: limit * 3, maxNodes: 4000)
-        let entries: [ElementEntry<AXNode>] = found.compactMap { node, info in
-            guard let snap = snapshot(node) else { return nil }
+        let (_, found) = AXSearch.collectSnapshots(of: app, mapping: mapping, limit: limit * 3, maxNodes: 4000)
+        let entries: [ElementEntry<AXNode>] = found.compactMap { node, info, snap in
+            guard let snap else { return nil }
             return ElementEntry(info: info, actionable: actionable.contains(info.role), snapshot: snap, ref: node)
         }
         let (numbered, cut) = ElementOrdering.numbered(entries, limit: limit)

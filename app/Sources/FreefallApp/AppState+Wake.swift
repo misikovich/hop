@@ -10,8 +10,8 @@ enum WakeStatus: Equatable {
 /// One run owns one detector. All model work is off the audio and UI threads.
 /// The app checks run identity again on main before handling every event.
 final class WakeRun {
-    private let queue = DispatchQueue(label: "ai.freefall.wake", qos: .utility)
-    private let capacity = DispatchSemaphore(value: 12)
+    private let queue = DispatchQueue(label: "ai.freefall.wake", qos: .userInitiated)
+    private let capacity = DispatchSemaphore(value: 20)
     private var gate: WakeGate?
     private let lock = NSLock()
     private var lastPCM = ProcessInfo.processInfo.systemUptime
@@ -29,6 +29,10 @@ final class WakeRun {
                 DispatchQueue.main.async { completion(error.localizedDescription) }
             }
         }
+    }
+
+    func markActive() {
+        lock.withLock { lastPCM = ProcessInfo.processInfo.systemUptime }
     }
 
     func push(_ block: Data, event: @escaping (WakeGate.Event) -> Void) {
@@ -51,7 +55,56 @@ final class WakeRun {
     deinit { timer?.invalidate() }
 }
 
+/// Main-thread-only retry & transcript-safety timer state without adding stored
+/// properties outside AppState.swift. Weak-keyed so tests never leak AppState.
+private final class WakeLifecycleState {
+    var retryAttempt = 0
+    var retryWork: DispatchWorkItem?
+    var transcriptTimer: DispatchWorkItem?
+}
+
+private let wakeLifecycleTable = NSMapTable<AppState, WakeLifecycleState>.weakToStrongObjects()
+
 extension AppState {
+    private var wakeLifecycle: WakeLifecycleState {
+        if let state = wakeLifecycleTable.object(forKey: self) { return state }
+        let state = WakeLifecycleState()
+        wakeLifecycleTable.setObject(state, forKey: self)
+        return state
+    }
+
+    private func updateTTSQuietWindow() {
+        if session?.speaker?.isSpeaking == true || testVoice?.isSpeaking == true {
+            ttsQuietUntil = ProcessInfo.processInfo.systemUptime + 0.5
+        }
+    }
+
+    /// Automatic wake recovery on route change or macOS wake-from-sleep:
+    /// up to 3 attempts with 0.8 s backoff before surfacing a failure.
+    func retryWakeAfterRouteChange() {
+        guard wakeEnabled, canArmWake else { return }
+        let state = wakeLifecycle
+        state.retryWork?.cancel()
+        guard state.retryAttempt < 3 else {
+            state.retryAttempt = 0
+            wakeFailed("Microphone unavailable after route change.")
+            return
+        }
+        state.retryAttempt += 1
+        let attempt = state.retryAttempt
+        NSLog("Freefall wake route change; retry \(attempt)/3 in 0.8s")
+        suspendWake(cancel: true, keepRetry: true)
+        wakeStatus = .starting
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.wakeLifecycle.retryWork = nil
+            guard self.wakeEnabled, self.canArmWake else { return }
+            self.armWake()
+        }
+        state.retryWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: work)
+    }
+
     func setWake(_ on: Bool) {
         wakeEnabled = on
         defaults.set(on, forKey: "wakeEnabled")
@@ -114,6 +167,21 @@ extension AppState {
             guard self.canArmWake else { self.suspendWake(); return }
             if let error { self.wakeFailed(error); return }
             self.mic.deviceID = self.chosenMicrophone
+            if let streamer = self.mic as? MicStreamer {
+                streamer.avoidBluetoothForAlwaysOn = true
+                streamer.onRouteChange = { [weak self, weak run] in
+                    DispatchQueue.main.async {
+                        guard let self, let run, self.wakeRun === run else { return }
+                        if let active = self.mic as? MicStreamer, active.running {
+                            run.markActive()
+                            run.reset()
+                            self.wakeLifecycle.retryAttempt = 0
+                            return
+                        }
+                        self.retryWakeAfterRouteChange()
+                    }
+                }
+            }
             self.mic.onLevel = nil
             self.mic.onChunk = { [weak self, weak run] pcm in
                 run?.push(pcm) { [weak self, weak run] event in
@@ -122,16 +190,25 @@ extension AppState {
                 }
             }
             do { try self.mic.start() } catch {
-                self.wakeFailed("Microphone unavailable")
+                if self.wakeLifecycle.retryAttempt > 0 && self.wakeLifecycle.retryAttempt < 3 {
+                    self.retryWakeAfterRouteChange()
+                } else {
+                    self.wakeFailed("Microphone unavailable")
+                }
                 return
             }
+            self.wakeLifecycle.retryAttempt = 0
+            self.wakeLifecycle.retryWork?.cancel()
+            self.wakeLifecycle.retryWork = nil
+            run.markActive()
             self.wakeStatus = .armed
             NSLog("Freefall wake detector armed")
-            run.timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self, weak run] _ in
+            run.timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self, weak run] _ in
                 guard let self, let run, self.wakeRun === run else { return }
+                self.updateTTSQuietWindow()
                 if run.stalled { self.wakeFailed("No microphone audio. Check the input and try again.") }
             }
-            run.timer?.tolerance = 0.5
+            run.timer?.tolerance = 0.1
         }
     }
 
@@ -141,10 +218,23 @@ extension AppState {
         NSLog("Freefall wake detector failed")
     }
 
-    func suspendWake(cancel: Bool = true) {
+    func suspendWake(cancel: Bool = true, keepRetry: Bool = false) {
+        let state = wakeLifecycle
+        if !keepRetry {
+            state.retryWork?.cancel()
+            state.retryWork = nil
+            state.retryAttempt = 0
+        }
+        state.transcriptTimer?.cancel()
+        state.transcriptTimer = nil
+        wakeAwaitingTranscript = false
         let run = wakeRun
         wakeRun = nil
         run?.timer?.invalidate()
+        if let streamer = mic as? MicStreamer {
+            streamer.avoidBluetoothForAlwaysOn = false
+            streamer.onRouteChange = nil
+        }
         if wakeStatus == .armed || wakeStatus == .listening {
             mic.stop()
             mic.onChunk = nil
@@ -165,6 +255,7 @@ extension AppState {
             suspendWake(cancel: false)
             return
         }
+        updateTTSQuietWindow()
         // A confirmation can arrive at any point, including after we've
         // started streaming. Leaving the waiting state would answer it.
         if wakeStatus == .listening && wakeInterrupted {
@@ -173,7 +264,10 @@ extension AppState {
         }
         switch event {
         case .detected:
-            guard canArmWake, !wakeInterrupted, runningUserTask == nil,
+            guard canArmWake, !wakeInterrupted,
+                  !wakeAwaitingTranscript,
+                  ProcessInfo.processInfo.systemUptime >= ttsQuietUntil,
+                  runningUserTask == nil,
                   label != .thinking, label != .working else {
                 run.reset()
                 return
@@ -181,6 +275,7 @@ extension AppState {
             wakeStatus = .listening
             listening = true
             overlay.model.set(state: .listening)
+            Earcon.play(.wake, enabled: earconsEnabled && !quietSessions)
         case .audio(let data):
             guard wakeStatus == .listening else { return }
             if !run.streaming {
@@ -188,29 +283,39 @@ extension AppState {
                     finishWake()
                     return
                 }
-                // Local detection needs only the mic. Require all action
-                // permissions before forwarding even the first audio frame.
-                if let problem = checkReadiness(for: .spoken) {
-                    finishWake(cancel: true)
-                    overlay.model.showError(problem.short)
-                    showProblem(problem.full)
-                    return
+                // Local detection needs only the mic. Avoid disk writes on the
+                // hot onset path when permissions are already allowed.
+                if !quietSessions {
+                    let permissions = currentPermissions()
+                    if let problem = InputReadiness.blocking(permissions, for: .spoken) {
+                        recordStatus(permissions)
+                        finishWake(cancel: true)
+                        overlay.model.showError(problem.short)
+                        showProblem(problem.full)
+                        return
+                    }
                 }
                 session.beginTalk()
                 run.streaming = true
             }
-            audioSeq &+= 1
+            let seq = nextAudioSeq()
             let level = data.withUnsafeBytes { AudioLevel.level(Array($0.bindMemory(to: Int16.self))) }
             overlay.model.setMicLevel(level)
-            session.sendAudio(data, seq: audioSeq)
+            session.sendAudio(data, seq: seq)
         case .overrun:
-            wakeFailed("The microphone fell behind. Try again.")
+            NSLog("Freefall wake detector overrun; resetting gate")
+            if wakeStatus == .listening {
+                finishWake(cancel: true)
+            } else {
+                run.reset()
+            }
         case .tooLong:
             guard wakeStatus == .listening else { return }
-            finishWake(cancel: true)
+            Earcon.play(.error, enabled: earconsEnabled && !quietSessions)
+            finishWake(cancel: true, fromGate: true)
             overlay.model.showError("Over 30 seconds. Try a shorter request.")
         case .timeout, .end:
-            finishWake()
+            finishWake(fromGate: true)
         }
     }
 
@@ -219,9 +324,9 @@ extension AppState {
             session?.busy == true || session?.speaker?.isSpeaking == true || testVoice?.isSpeaking == true
     }
 
-    func finishWake(cancel: Bool = false) {
+    func finishWake(cancel: Bool = false, fromGate: Bool = false) {
         guard wakeStatus == .listening, let run = wakeRun else { return }
-        run.reset()
+        if !fromGate { run.reset() }
         wakeStatus = .armed
         listening = false
         overlay.model.setMicLevel(0)
@@ -232,6 +337,17 @@ extension AppState {
                 if overlay.model.state == .listening { overlay.model.set(state: .idle) }
                 return
             }
+            wakeAwaitingTranscript = true
+            let state = wakeLifecycle
+            state.transcriptTimer?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.wakeLifecycle.transcriptTimer = nil
+                self.wakeAwaitingTranscript = false
+            }
+            state.transcriptTimer = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: work)
+            Earcon.play(.submit, enabled: earconsEnabled && !quietSessions)
             session?.endAudio()
             overlay.model.set(state: .thinking)
         } else if overlay.model.state == .listening {

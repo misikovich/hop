@@ -11,8 +11,8 @@ enum DrawMetrics {
     static let badge: CGFloat = 26
     static let close: CGFloat = 18
     static let cardWidth: CGFloat = 260
-    static let answerWidth: CGFloat = 380
-    static let answerMaxHeight: CGFloat = 420
+    static let answerWidth: CGFloat = 340
+    static let answerMaxHeight: CGFloat = 260
     /// The Freefall mark (an "F" disc) that starts every label, pill and text,
     /// so no drawn word passes for the system's or another app's. Its width
     /// with the gap after it.
@@ -40,7 +40,8 @@ enum DrawMetrics {
     /// covers the least of the app: lists and forms run down, not across.
     static func labelAnchor(for item: DrawItem, bounds: CGRect?) -> CGPoint {
         let p = item.place
-        let size = labelRect(item.spec.text ?? "", icon: nil, at: .zero).size
+        let icon = item.spec.shape == .step ? item.spec.icon : nil
+        let size = labelRect(item.spec.text ?? "", icon: icon, at: .zero).size
         switch item.spec.shape {
         case .arrow, .line:
             let a = p.points.first ?? p.anchor, b = p.points.last ?? p.anchor
@@ -70,17 +71,38 @@ enum DrawMetrics {
     }
 
     static func answerEstimate(_ text: String) -> CGSize {
-        let t = textSize(text, font: NSFont.systemFont(ofSize: 13), width: answerWidth - 28)
-        return CGSize(width: answerWidth, height: min(answerMaxHeight, t.height + 60 + 8 * CGFloat(text.filter { $0 == "\n" }.count)))
+        let font = NSFont.systemFont(ofSize: 13)
+        let single = textSize(text, font: font, width: answerWidth - 28)
+        let width = min(answerWidth, max(240, single.width + 36))
+        let measured = textSize(text, font: font, width: width - 28)
+        return CGSize(width: width, height: min(answerMaxHeight, measured.height + 52 + 6 * CGFloat(text.filter { $0 == "\n" }.count)))
     }
 
     /// Where a card or the answer sits, in global points.
-    static func cardRect(for item: DrawItem, bounds: CGRect, pointer: CGPoint) -> CGRect {
+    static func cardRect(for item: DrawItem, bounds: CGRect, pointer: CGPoint,
+                         companionAnchor: CGPoint? = nil, pillBottomY: CGFloat? = nil) -> CGRect {
         let text = item.spec.text ?? ""
         if item.spec.shape == .answer {
             let size = answerEstimate(text)
-            let target: CGRect? = item.spec.nums.isEmpty && item.spec.element == nil ? nil
-                : (item.onElement ? item.place.rect : CGRect(origin: item.place.anchor, size: .zero))
+            let isUnanchored = item.spec.nums.isEmpty && item.spec.element == nil
+            if isUnanchored {
+                let onBounds = companionAnchor.map { bounds.contains($0) } ?? false
+                let anchorX = onBounds ? companionAnchor!.x : bounds.midX
+                let minX = bounds.minX + 16
+                let maxX = max(minX, bounds.maxX - 16 - size.width)
+                let x = min(max(anchorX - size.width / 2, minX), maxX)
+                let baseTop: CGFloat
+                if onBounds, let a = companionAnchor {
+                    baseTop = max(a.y + 32, (pillBottomY ?? 0) + 10)
+                } else {
+                    baseTop = bounds.minY + 40
+                }
+                let minY = bounds.minY + 24
+                let maxY = max(minY, bounds.maxY - 16 - size.height)
+                let y = min(max(baseTop, minY), maxY)
+                return CGRect(x: x, y: y, width: size.width, height: size.height)
+            }
+            let target: CGRect = item.onElement ? item.place.rect : CGRect(origin: item.place.anchor, size: .zero)
             return OverlayGeometry.placeCard(size: size, near: target, pointer: pointer, in: bounds)
         }
         let size = cardSize(text, icon: item.spec.icon)
@@ -94,9 +116,18 @@ enum DrawMetrics {
         let p = item.place
         let corner: CGPoint
         switch item.spec.shape {
-        case .arrow, .line: corner = p.points.first ?? p.anchor
-        case .step, .label, .text: corner = CGPoint(x: p.anchor.x + 14, y: p.anchor.y - 14)
-        default: corner = CGPoint(x: p.rect.maxX, y: p.rect.minY)
+        case .arrow, .line:
+            corner = p.points.first ?? p.anchor
+        case .step:
+            corner = CGPoint(x: p.anchor.x + 14, y: p.anchor.y - 14)
+        case .label:
+            let r = labelRect(item.spec.text ?? "", icon: item.spec.icon, at: p.anchor)
+            corner = CGPoint(x: r.maxX, y: r.minY)
+        case .text:
+            let s = textSize(item.spec.text ?? "", font: textFont)
+            corner = CGPoint(x: p.anchor.x + markSpan + s.width, y: p.anchor.y - s.height / 2)
+        default:
+            corner = CGPoint(x: p.rect.maxX, y: p.rect.minY)
         }
         return CGRect(x: corner.x - close / 2, y: corner.y - close / 2, width: close, height: close)
     }
@@ -175,6 +206,8 @@ struct DrawLayerContent: View {
     let bounds: CGRect
     var hover: String?
     var pointer: CGPoint = .zero
+    var companionAnchor: CGPoint? = nil
+    var companionPillBottomY: CGFloat? = nil
     var reduceMotion = Theme.Motion.reduce
     var onDismiss: (String) -> Void = { _ in }
     var onCardFrame: (String, CGRect) -> Void = { _, _ in }
@@ -188,31 +221,40 @@ struct DrawLayerContent: View {
                     DrawRenderer.draw(item, in: &ctx, time: time, bounds: bounds, hover: hover == item.id, reduce: reduceMotion)
                 }
                 for item in items where item.isCard && (item.spec.element != nil || !item.spec.nums.isEmpty) {
-                    DrawRenderer.connector(item, card: DrawMetrics.cardRect(for: item, bounds: bounds, pointer: pointer),
+                    DrawRenderer.connector(item, card: DrawMetrics.cardRect(for: item, bounds: bounds, pointer: pointer,
+                                                                            companionAnchor: companionAnchor,
+                                                                            pillBottomY: companionPillBottomY),
                                            in: &ctx, time: time)
                 }
             }
             .allowsHitTesting(false)
             ForEach(items.filter(\.isCard)) { item in
-                let r = DrawMetrics.cardRect(for: item, bounds: bounds, pointer: pointer)
+                let r = DrawMetrics.cardRect(for: item, bounds: bounds, pointer: pointer,
+                                             companionAnchor: companionAnchor,
+                                             pillBottomY: companionPillBottomY)
                 let k = item.progress(at: time, reduceMotion: reduceMotion)
+                let unanchoredAnswer = item.spec.shape == .answer && item.spec.nums.isEmpty && item.spec.element == nil
+                let eased = reduceMotion ? 1.0 : 1.0 - pow(1.0 - k, 3)
                 Group {
                     if item.spec.shape == .answer {
                         AnswerCard(text: item.spec.text ?? "", icon: item.spec.icon, accent: item.color,
-                                   onClose: { onDismiss(item.id) })
+                                   width: r.width, onClose: { onDismiss(item.id) })
                     } else {
-                        NoteCard(text: item.spec.text ?? "", icon: item.spec.icon, accent: item.color)
+                        NoteCard(text: item.spec.text ?? "", icon: item.spec.icon, accent: item.color,
+                                 onClose: { onDismiss(item.id) })
                             .frame(width: r.width, alignment: .leading)
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)
-                .background(GeometryReader { g in
-                    Color.clear.onAppear { onCardFrame(item.id, g.frame(in: .named("draw")).offsetBy(dx: bounds.minX, dy: bounds.minY)) }
-                        .onChange(of: g.size) { _ in onCardFrame(item.id, g.frame(in: .named("draw")).offsetBy(dx: bounds.minX, dy: bounds.minY)) }
+                .opacity(item.opacity(at: time) * eased)
+                .scaleEffect(reduceMotion ? 1 : (unanchoredAnswer ? 0.90 + 0.10 * eased : 0.96 + 0.04 * k),
+                             anchor: unanchoredAnswer ? .top : .topLeading)
+                .modifier(CardFrameReporter { frame in
+                    onCardFrame(item.id, frame.offsetBy(dx: bounds.minX, dy: bounds.minY))
                 })
-                .opacity(item.opacity(at: time))
-                .scaleEffect(reduceMotion ? 1 : 0.96 + 0.04 * k, anchor: .topLeading)
-                .offset(x: r.minX - bounds.minX, y: r.minY - bounds.minY)
+                .offset(x: r.minX - bounds.minX,
+                        y: r.minY - bounds.minY + (reduceMotion || !unanchoredAnswer ? 0 : -10 * (1 - eased)))
+                .animation(Theme.Motion.buddy, value: r.minY)
             }
         }
         .coordinateSpace(name: "draw")
@@ -294,7 +336,8 @@ enum DrawRenderer {
         mark(at: CGPoint(x: x + DrawMetrics.mark / 2, y: r.midY), disc: .white, ink: color, in: &c)
         x += DrawMetrics.markSpan + 2
         if let icon {
-            let img = c.resolve(Image(systemName: icon))
+            var img = c.resolve(Image(systemName: icon))
+            img.shading = .color(.white)
             c.draw(img, in: CGRect(x: x, y: r.midY - 7, width: 14, height: 14))
             x += 18
         }
@@ -333,8 +376,7 @@ enum DrawRenderer {
         let n = c.resolve(Text("\(item.spec.step ?? 1)").font(.system(size: 13 * s, weight: .bold, design: .rounded)).foregroundColor(.white))
         c.draw(n, at: p)
         if let label = item.spec.text, !label.isEmpty, k > 0.5 {
-            var a = DrawMetrics.labelAnchor(for: item, bounds: bounds)
-            if item.spec.icon != nil { a.x += 9 }
+            let a = DrawMetrics.labelAnchor(for: item, bounds: bounds)
             pill(label, icon: item.spec.icon, at: a, color: item.color, in: &c)
         }
     }
@@ -372,31 +414,52 @@ enum DrawRenderer {
     }
 }
 
-/// A small capsule button on the answer card.
+/// Reports the unscaled card frame in the `draw` coordinate space (with macOS 14 fallback).
+private struct CardFrameReporter: ViewModifier {
+    let onFrame: (CGRect) -> Void
+
+    func body(content: Content) -> some View {
+        if #available(macOS 15.0, *) {
+            content.onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named("draw")) }) { _, frame in
+                onFrame(frame)
+            }
+        } else {
+            content.background(GeometryReader { g in
+                Color.clear
+                    .onAppear { onFrame(g.frame(in: .named("draw"))) }
+                    .onChange(of: g.frame(in: .named("draw"))) { _, frame in
+                        onFrame(frame)
+                    }
+            })
+        }
+    }
+}
+
+/// A small capsule button on the answer or note card.
 struct CardButton: View {
     let title: String?
     let symbol: String
     let help: String
+    var compact = false
     let action: () -> Void
     @ViewState private var hover = false
 
     var body: some View {
-        HStack(spacing: 4) {
-            Image(systemName: symbol).font(.system(size: 10, weight: .bold))
-            if let title { Text(title).font(Theme.Typography.caption) }
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: symbol).font(.system(size: compact ? 9 : 10, weight: .bold))
+                if let title { Text(title).font(Theme.Typography.caption) }
+            }
+            .foregroundStyle(Theme.Palette.ink2)
+            .padding(.horizontal, title == nil ? (compact ? 4 : 6) : 8)
+            .frame(height: compact ? 16 : 22)
+            .background(Capsule().fill(Theme.Palette.ink.opacity(hover ? 0.12 : 0.06)))
+            .contentShape(Capsule())
         }
-        .foregroundStyle(Theme.Palette.ink2)
-        .padding(.horizontal, title == nil ? 6 : 8)
-        .frame(height: 22)
-        .background(Capsule().fill(Theme.Palette.ink.opacity(hover ? 0.12 : 0.06)))
-        .contentShape(Capsule())
+        .buttonStyle(.plain)
         .onHover { hover = $0 }
-        .onTapGesture(perform: action)
         .help(help)
-        .accessibilityElement(children: .ignore)
         .accessibilityLabel(help)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityAction(.default, action)
     }
 }
 
@@ -406,35 +469,46 @@ struct NoteCard: View {
     let text: String
     let icon: String?
     let accent: Color
+    var onClose: () -> Void = {}
+    @ViewState private var hover = false
+
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 5) {
                 Image(systemName: icon ?? "text.bubble.fill").foregroundStyle(accent).font(.system(size: 11, weight: .semibold))
                 Text("Freefall").font(Theme.Typography.caption).foregroundStyle(Theme.Palette.ink2)
+                Spacer(minLength: 8)
+                CardButton(title: nil, symbol: "xmark", help: "Dismiss the note", compact: true, action: onClose)
+                    .opacity(hover ? 1 : 0)
+                    .allowsHitTesting(hover)
             }
             .frame(height: DrawMetrics.cardHeader - 4)
             Text(text).font(Font(DrawMetrics.cardFont)).foregroundStyle(Theme.Palette.ink)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Freefall note: \(text)")
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
         .overlay(alignment: .leading) {
             RoundedRectangle(cornerRadius: 2).fill(accent).frame(width: 3).padding(.vertical, 8).padding(.leading, 4)
         }
         .floatingSurface(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
+        .onHover { hover = $0 }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Freefall note: \(text)")
+        .accessibilityAction(named: "Dismiss", onClose)
     }
 }
 
 /// The written answer: headings, steps, lists and code; scrolls when long;
-/// Copy and close at the top. A click on the card dismisses it.
+/// Copy and close at the top. Dismiss via the close button or Esc.
 struct AnswerCard: View {
     let text: String
     let icon: String?
     let accent: Color
+    var width: CGFloat = DrawMetrics.answerWidth
     var onClose: () -> Void = {}
     @ViewState private var copied = false
+    @ViewState private var copyToken = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -442,16 +516,16 @@ struct AnswerCard: View {
                 Image(systemName: icon ?? "text.bubble.fill").foregroundStyle(accent).font(.system(size: 12, weight: .semibold))
                 Text("Freefall").font(Theme.Typography.caption).foregroundStyle(Theme.Palette.ink2)
                 Spacer()
-                // Plain SwiftUI taps (no AppKit buttons): the same in the panel and in offscreen renders.
                 CardButton(title: copied ? "Copied" : "Copy", symbol: copied ? "checkmark" : "doc.on.doc", help: "Copy the answer") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(AnswerBlock.plain(text), forType: .string)
                     copied = true
+                    copyToken += 1
                 }
                 CardButton(title: nil, symbol: "xmark", help: "Dismiss the answer (Esc)", action: onClose)
             }
             .padding(.horizontal, 14)
-            .padding(.top, 10)
+            .padding(.top, 9)
             .padding(.bottom, 4)
             ViewThatFits(in: .vertical) {
                 blocks
@@ -459,10 +533,13 @@ struct AnswerCard: View {
             }
             .frame(maxHeight: DrawMetrics.answerMaxHeight - 40)
         }
-        .frame(width: DrawMetrics.answerWidth, alignment: .leading)
+        .frame(width: width, alignment: .leading)
         .floatingSurface(RoundedRectangle(cornerRadius: Theme.Radius.bubble, style: .continuous))
-        .contentShape(Rectangle())
-        .onTapGesture(perform: onClose)
+        .task(id: copyToken) {
+            guard copyToken > 0 else { return }
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            if !Task.isCancelled { copied = false }
+        }
         // Belt and braces with attributed(): no URL ever opens from the card.
         .environment(\.openURL, OpenURLAction { _ in .discarded })
         .accessibilityElement(children: .contain)
@@ -473,6 +550,7 @@ struct AnswerCard: View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(AnswerBlock.parse(text).enumerated()), id: \.offset) { _, b in block(b) }
         }
+        .textSelection(.enabled)
         .padding(.horizontal, 14)
         .padding(.top, 4)
         .padding(.bottom, 14)

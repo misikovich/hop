@@ -292,6 +292,60 @@ def test_prompts_offer_drawing_only_to_clients_that_draw():
     )
 
 
+def test_prompts_keep_replies_concise_voice_aware_and_single_line_type():
+    acting = system_prompt(platform="macos")
+    assert "at most 2 short plain sentences" in acting
+    assert "microphone transcription" in acting
+    assert "never put \\n at the end" in acting
+    assert "press return" in acting
+    assert 'with say "...", then done.' in DRAW_SECTION
+    assert "Never emit both answer and say" in DRAW_SECTION
+    for guide in (system_prompt(guide=True, platform="macos"), system_prompt(guide=True, draw=False, platform="macos")):
+        assert "microphone transcription" in guide
+    assert "at most 2 short plain sentences" in system_prompt(guide=True, platform="macos")
+
+
+def test_macos_prompt_keeps_visible_browser_and_opens_urls_directly():
+    prompt = system_prompt(platform="macos", app_client=True)
+    assert 'ALWAYS use open "https://..." directly' in prompt
+    assert 'do NOT emit open "Safari" or switch browsers' in prompt
+    assert "Do not type URLs or press Return." in prompt
+
+
+def test_wire_gate_ask_sanitizes_multiline_summary(monkeypatch):
+    from brain_host import as_brain_host
+
+    from freefall.commands import parse_line
+    from freefall.safety.gate import Verdict
+    from freefall.server.dispatch import WireGate
+
+    as_brain_host(monkeypatch, "macos")
+    captured = {}
+
+    class FakeSession:
+        cmd_id = "c1"
+        cfg = Config(provider="fake", decider="fake")
+        mode = "background"
+        platform = "macos"
+        held = set()
+        typed_line = None
+
+        async def label(self, text):
+            pass
+
+        async def request(self, key, kind, timeout, **payload):
+            captured.update(payload)
+            return False
+
+    gate = WireGate(FakeSession(), None)
+    cmd = parse_line('type "hello\\nworld"')
+    verdict = Verdict("confirm", "multiline text presses Return")
+    approved = asyncio.run(gate.ask(cmd, verdict))
+    assert approved is False
+    assert "\n" not in captured["summary"] and "\r" not in captured["summary"]
+    assert "(presses Return)" in captured["summary"]
+
+
 # ----------------------------------------------------------------- server
 @asynccontextmanager
 async def client(mode="guide", capabilities=("ax.query", "ax.elements", "draw", "draw.visible"), target="FixtureApp"):

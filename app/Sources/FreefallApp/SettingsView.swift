@@ -69,7 +69,7 @@ struct SettingsView: View {
             }
         }
         .tint(P.canopy)
-        .frame(width: 700, height: 520)
+        .frame(minWidth: 660, idealWidth: 700, minHeight: 480, idealHeight: 520)
     }
 
     var general: some View {
@@ -78,20 +78,19 @@ struct SettingsView: View {
                 LabeledContent("Input mode") {
                     ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent).frame(width: 320)
                 }
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack {
-                        Text("Speed").accessibilityHidden(true)
-                        Spacer()
-                        Text("Careful").font(T.caption).foregroundStyle(P.ink3)
-                        Slider(value: $state.speed, in: 0...1, step: 0.5).frame(width: 150)
-                            .accessibilityLabel("Speed")
-                        Text("Fast").font(T.caption).foregroundStyle(P.ink3)
-                    }
-                    Text("Careful waits for the screen to settle after every step.").font(T.callout).foregroundStyle(P.ink2)
+                Picker("Pointer speed", selection: $state.cursorSpeed) {
+                    Text("Slow").tag(Theme.Buddy.Speed.slow)
+                    Text("Normal").tag(Theme.Buddy.Speed.normal)
+                    Text("Fast").tag(Theme.Buddy.Speed.fast)
                 }
+                .pickerStyle(.segmented)
                 Toggle("Show Hop", isOn: $state.showBuddy)
                 Toggle("Have Hop follow my cursor", isOn: $state.followCursor)
-                Text(state.followCursor ? "Hop listens and thinks below the camera." : "Hop stays below the camera, even during actions.").font(T.callout).foregroundStyle(P.ink2)
+                    .disabled(!state.showBuddy)
+                Text(!state.showBuddy
+                     ? "Turn on Show Hop to have Hop follow your cursor."
+                     : (state.followCursor ? "Hop listens and thinks below the camera." : "Hop stays below the camera, even during actions."))
+                    .font(T.callout).foregroundStyle(P.ink2)
             }
             Section(header: FormHeader("Drawing on screen")) {
                 Toggle(isOn: $state.drawingOn) {
@@ -108,16 +107,9 @@ struct SettingsView: View {
                             .font(T.callout).foregroundStyle(P.ink2)
                     }
                 }
-                Picker("Pointer speed", selection: $state.cursorSpeed) {
-                    Text("Slow").tag(Theme.Buddy.Speed.slow)
-                    Text("Normal").tag(Theme.Buddy.Speed.normal)
-                    Text("Fast").tag(Theme.Buddy.Speed.fast)
-                }
-                .pickerStyle(.segmented)
+                .disabled(!state.drawingOn)
             }
             startupSection
-            safetySection
-            brainSection
             Section(header: FormHeader("Setup")) {
                 LabeledContent("Onboarding") {
                     Button("Run onboarding again") { state.runOnboarding() }
@@ -241,8 +233,9 @@ struct SettingsView: View {
             LabeledContent("Brain") {
                 HStack(spacing: 8) {
                     statusDot
-                    TextField("", text: $state.brainURL).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 230)
-                    if case .unreachable = state.status { Button("Retry") { state.connect() } }
+                    TextField("", text: $state.brainURL).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 210)
+                        .onSubmit { state.connect() }
+                    Button(connectButtonTitle) { state.connect() }
                 }
             }
             if let note = state.brainNote {
@@ -270,6 +263,35 @@ struct SettingsView: View {
             }
             ModelPicksNote(provider: state.provider, model: state.model)
             ChatGPTPlanRow(state: state)
+            Toggle(isOn: Binding(
+                get: { state.reasoningEffort.isEnabled },
+                set: { state.setReasoningEnabled($0) }
+            )) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Extra reasoning")
+                    Text("Let supported models think before acting. Better for harder tasks; slightly slower.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                }
+            }
+            if state.reasoningEffort.isEnabled {
+                Picker("Reasoning level", selection: Binding(
+                    get: { state.reasoningEffort },
+                    set: { state.setReasoningEffort($0) }
+                )) {
+                    ForEach(BrainLaunch.ReasoningEffort.activeCases, id: \.self) { level in
+                        Text(level.title).tag(level)
+                    }
+                }
+                .pickerStyle(.segmented)
+            }
+        }
+    }
+
+    var connectButtonTitle: String {
+        switch state.status {
+        case .connected: return "Reconnect"
+        case .unreachable: return "Retry"
+        case .off, .connecting: return "Connect"
         }
     }
 
@@ -434,7 +456,7 @@ struct SettingsView: View {
                         state.companion.stop = s
                     }
                 }
-                LabeledContent("Confirm / cancel") { HStack { Keycap(text: "Return"); Keycap(text: "Esc") } }
+                LabeledContent("Confirm / cancel") { Text("Esc to cancel · click Now to approve").font(T.callout).foregroundStyle(P.ink2) }
                 if let note = state.shortcutNote { Text(note).font(T.callout).foregroundStyle(P.cutaway) }
                 Text("Esc twice always stops everything and cannot be changed. Shortcuts macOS already uses (Spotlight, screenshots, app switching and others) are refused.")
                     .font(T.callout).foregroundStyle(P.ink2)
@@ -461,6 +483,13 @@ struct SettingsView: View {
                 LabeledContent("Format") { Text("24 kHz mono, 40 ms chunks").font(T.mono).foregroundStyle(P.ink2) }
                 Text("Push to talk opens the microphone while you hold the keys. Live and voice activation keep it open. An unplugged microphone falls back to the system default.")
                     .font(T.callout).foregroundStyle(P.ink2)
+                Toggle(isOn: $state.earconsEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Audio cues")
+                        Text("Short subtle sounds when Hop wakes, finishes listening, or needs attention.")
+                            .font(T.callout).foregroundStyle(P.ink2)
+                    }
+                }
             }
             if WakeModel.directory != nil {
                 VoiceActivationSection(state: state)

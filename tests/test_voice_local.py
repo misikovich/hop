@@ -774,3 +774,101 @@ def test_cli_flags_exist():
         ["doctor", "--stt", "whisper-local"],
     ):
         assert build_parser().parse_args(argv).stt_language in {"es", "fr", None}
+
+
+def test_strip_wake_prefix_and_clean_transcript():
+    from freefall.audio.utterance import clean_transcript, is_stop, strip_wake_prefix
+
+    assert strip_wake_prefix("hop") == "hop"
+    assert strip_wake_prefix("Hop.") == "Hop."
+    assert strip_wake_prefix("hey hop") == "hey hop"
+    assert strip_wake_prefix("хоп!") == "хоп!"
+    assert strip_wake_prefix("hop, ...") == "hop, ..."
+    assert strip_wake_prefix("hopping over") == "hopping over"
+    assert strip_wake_prefix("hop-on") == "hop-on"
+    assert strip_wake_prefix("hop, open safari") == "open safari"
+    assert strip_wake_prefix("Hey hop, stop.") == "stop."
+    assert strip_wake_prefix("хоп, открой заметки") == "открой заметки"
+    assert strip_wake_prefix("хоп стоп") == "стоп"
+    assert clean_transcript("[BLANK_AUDIO] hop, open safari") == "open safari"
+    assert clean_transcript("Hop, [cough] stop") == "stop"
+    assert is_stop("Hop stop")
+    assert is_stop("Hey hop, cancel that.")
+    assert is_stop("хоп, стоп")
+
+
+def test_local_whisper_closes_loopback_client_after_transcribe(offline, whisper, monkeypatch):
+    stt = LocalWhisper("whisper-1", whisper.url, "es")
+    pcm = b"\x00\x00" * 1600
+    clients = []
+    real_client = stt._client
+
+    def track_client():
+        c = real_client()
+        clients.append(c)
+        return c
+
+    monkeypatch.setattr(stt, "_client", track_client)
+
+    async def two_calls():
+        t1 = await stt.transcribe(pcm, 16000)
+        t2 = await stt.transcribe(pcm, 16000)
+        assert t1 == SPANISH and t2 == SPANISH
+
+    asyncio.run(two_calls())
+    assert len(clients) == 2 and all(c.is_closed for c in clients)
+
+
+def test_local_speech_resample_wave_antialiasing_and_whisper_language(monkeypatch):
+    import numpy as np
+
+    from freefall.audio import local_speech
+
+    src_rate, dst_rate = 24_000, 16_000
+    t = np.arange(src_rate, dtype=np.float64) / src_rate
+    # 1 kHz speech-band sine should survive intact.
+    tone_1k = (0.5 * np.sin(2 * np.pi * 1000 * t)).astype(np.float32)
+    out_1k = local_speech.resample_wave(tone_1k, src_rate, dst_rate)
+    assert out_1k.dtype == np.float32 and len(out_1k) == dst_rate
+    rms_in = float(np.sqrt(np.mean(tone_1k[2000:-2000] ** 2)))
+    rms_out = float(np.sqrt(np.mean(out_1k[2000:-2000] ** 2)))
+    assert abs(20 * np.log10(rms_out / rms_in)) < 1.0
+
+    # 11 kHz above 8 kHz Nyquist must be strongly attenuated (unlike np.interp aliasing).
+    tone_11k = (0.5 * np.sin(2 * np.pi * 11_000 * t)).astype(np.float32)
+    out_11k = local_speech.resample_wave(tone_11k, src_rate, dst_rate)
+    rms_alias = float(np.sqrt(np.mean(out_11k[2000:-2000] ** 2)))
+    assert 20 * np.log10(rms_alias / rms_in) < -45.0
+
+    # Non-trivial ratio (44.1 kHz -> 16 kHz) also attenuates above Nyquist.
+    t44 = np.arange(44_100, dtype=np.float64) / 44_100
+    tone_12k = (0.5 * np.sin(2 * np.pi * 12_000 * t44)).astype(np.float32)
+    out_44 = local_speech.resample_wave(tone_12k, 44_100, dst_rate)
+    assert len(out_44) == dst_rate
+    rms_44 = float(np.sqrt(np.mean(out_44[2000:-2000] ** 2)))
+    assert 20 * np.log10(rms_44 / rms_in) < -45.0
+
+    # Whisper ONNX models receive language_hint when set; auto-detect when empty.
+    captured: list[dict] = []
+
+    class DummyASR:
+        def recognize(self, _wave, sample_rate=16_000, **kwargs):
+            captured.append(dict(kwargs))
+            return "ok"
+
+    for spec, hint, want in (
+        ("whisper:small", "ru", {"language": "ru"}),
+        ("whisper:turbo", "fr", {"language": "fr"}),
+        ("whisper:small", "", {}),
+        ("parakeet:v3", "fr", {}),
+    ):
+        captured.clear()
+        model = local_speech.Model.__new__(local_speech.Model)
+        model.np = np
+        model.spec = spec
+        model.options = {}
+        model.asr = DummyASR()
+        pcm = (np.zeros(dst_rate, dtype=np.int16)).tobytes()
+        assert model.transcribe(pcm, dst_rate, language_hint=hint) == "ok"
+        assert captured == [want], (spec, hint, captured)
+

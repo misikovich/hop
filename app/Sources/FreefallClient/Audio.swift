@@ -1,15 +1,18 @@
 import AudioToolbox
 import AVFoundation
 import Combine
+import CoreAudio
 import Foundation
 
 /// Converts any PCM buffer to 24 kHz mono 16-bit little-endian samples.
 public final class PCMConverter {
     public static let outputFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 24_000, channels: 1, interleaved: true)!
+    public let inputFormat: AVAudioFormat
     let converter: AVAudioConverter
 
     public init?(from input: AVAudioFormat) {
         guard let c = AVAudioConverter(from: input, to: Self.outputFormat) else { return nil }
+        inputFormat = input
         // A discrete microphone layout has no speaker positions for a mono
         // downmix. Core Audio may return full buffers of zeros in that case.
         // Take the first input channel, leaving standard layouts unchanged.
@@ -144,38 +147,219 @@ public protocol MicrophoneStreaming: AnyObject {
 /// take turns owning this one stream.
 public final class MicStreamer: MicrophoneStreaming {
     let engine = AVAudioEngine()
-    var converter: PCMConverter?
-    var chunker = PCMChunker()
-    public var onChunk: ((Data) -> Void)?
-    public var onLevel: ((Double) -> Void)?
-    public private(set) var running = false
+    private let stateLock = NSLock()
+    private let engineLock = NSRecursiveLock()
+    private let deliveryQueue = DispatchQueue(label: "ai.freefall.mic.delivery", qos: .userInitiated)
+    private var configObserver: NSObjectProtocol?
+
+    private var _converter: PCMConverter?
+    private var _chunker = PCMChunker()
+    private var _onChunk: ((Data) -> Void)?
+    private var _onLevel: ((Double) -> Void)?
+    private var _onRouteChange: (() -> Void)?
+    private var _running = false
+    private var _deviceID: UInt32?
+    private var _avoidBluetoothForAlwaysOn = false
+
+    var converter: PCMConverter? {
+        get { stateLock.withLock { _converter } }
+        set { stateLock.withLock { _converter = newValue } }
+    }
+    var chunker: PCMChunker {
+        get { stateLock.withLock { _chunker } }
+        set { stateLock.withLock { _chunker = newValue } }
+    }
+    public var onChunk: ((Data) -> Void)? {
+        get { stateLock.withLock { _onChunk } }
+        set { stateLock.withLock { _onChunk = newValue } }
+    }
+    public var onLevel: ((Double) -> Void)? {
+        get { stateLock.withLock { _onLevel } }
+        set { stateLock.withLock { _onLevel = newValue } }
+    }
+    public var onRouteChange: (() -> Void)? {
+        get { stateLock.withLock { _onRouteChange } }
+        set { stateLock.withLock { _onRouteChange = newValue } }
+    }
+    public private(set) var running: Bool {
+        get { stateLock.withLock { _running } }
+        set { stateLock.withLock { _running = newValue } }
+    }
     /// Core Audio device to open; nil = the system default input.
-    public var deviceID: UInt32?
+    public var deviceID: UInt32? {
+        get { stateLock.withLock { _deviceID } }
+        set { stateLock.withLock { _deviceID = newValue } }
+    }
+    /// When true and `deviceID == nil`, prefer the built-in mic over Bluetooth
+    /// so always-on wake detection never switches AirPods into mono HFP mode.
+    public var avoidBluetoothForAlwaysOn: Bool {
+        get { stateLock.withLock { _avoidBluetoothForAlwaysOn } }
+        set { stateLock.withLock { _avoidBluetoothForAlwaysOn = newValue } }
+    }
 
     public init() {}
+
+    deinit {
+        removeConfigObserver()
+    }
 
     public static var permission: AVAuthorizationStatus { AVCaptureDevice.authorizationStatus(for: .audio) }
 
     public func start() throws {
-        guard !running else { return }
-        let input = engine.inputNode
-        if var id = deviceID, let unit = input.audioUnit {
-            // A device that vanished since Settings listed it: keep the default.
-            _ = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
-                                     &id, UInt32(MemoryLayout<UInt32>.size))
+        try engineLock.withLock {
+            guard !running else { return }
+            removeConfigObserver()
+            engine.reset()
+            let (requestedID, avoidBT) = stateLock.withLock { (_deviceID, _avoidBluetoothForAlwaysOn) }
+            let input = engine.inputNode
+            let chosenID = Self.selectInputDevice(
+                requested: requestedID,
+                avoidBluetooth: avoidBT,
+                defaultID: Self.defaultInputDeviceID,
+                transportType: Self.deviceTransportType,
+                builtInInput: Self.builtInInputDeviceID
+            )
+            if var id = chosenID, let unit = input.audioUnit {
+                // Explicitly bind the device (even when deviceID == nil) so a
+                // previously selected microphone does not remain sticky.
+                _ = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+                                         &id, UInt32(MemoryLayout<UInt32>.size))
+            }
+            let fmt = Self.tapFormat(hardware: input.inputFormat(forBus: 0), node: input.outputFormat(forBus: 0))
+            stateLock.withLock {
+                _chunker = PCMChunker()
+                _converter = PCMConverter(from: fmt)
+            }
+            input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, _ in
+                self?.processBuffer(buf, asyncDelivery: true)
+            }
+            do {
+                try engine.start()
+            } catch {
+                // Left in place, this tap makes the next start install a second
+                // one on bus 0, and AVAudioEngine raises an uncaught exception.
+                input.removeTap(onBus: 0)
+                throw error
+            }
+            running = true
+            installConfigObserver()
         }
-        let fmt = Self.tapFormat(hardware: input.inputFormat(forBus: 0), node: input.outputFormat(forBus: 0))
-        converter = PCMConverter(from: fmt)
-        input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, _ in self?.handle(buf) }
-        do {
-            try engine.start()
-        } catch {
-            // Left in place, this tap makes the next start install a second
-            // one on bus 0, and AVAudioEngine raises an uncaught exception.
-            input.removeTap(onBus: 0)
-            throw error
+    }
+
+    /// Pure device-selection rule so AirPods HFP protection is unit-testable.
+    static func selectInputDevice(
+        requested: UInt32?,
+        avoidBluetooth: Bool,
+        defaultID: () -> UInt32?,
+        transportType: (UInt32) -> UInt32?,
+        builtInInput: () -> UInt32?
+    ) -> UInt32? {
+        if let requested { return requested }
+        guard let current = defaultID() else { return nil }
+        if avoidBluetooth,
+           let transport = transportType(current),
+           transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE,
+           let builtIn = builtInInput() {
+            return builtIn
         }
-        running = true
+        return current
+    }
+
+    private static func defaultInputDeviceID() -> UInt32? {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var id = AudioDeviceID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &id) == noErr,
+              id != AudioDeviceID(kAudioObjectUnknown) else { return nil }
+        return id
+    }
+
+    private static func deviceTransportType(_ id: UInt32) -> UInt32? {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyTransportType,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var transport: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        guard AudioObjectGetPropertyData(id, &addr, 0, nil, &size, &transport) == noErr else { return nil }
+        return transport
+    }
+
+    private static func hasInputChannels(_ id: UInt32) -> Bool {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyStreamConfiguration,
+            mScope: kAudioDevicePropertyScopeInput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(id, &addr, 0, nil, &size) == noErr, size > 0 else { return false }
+        let raw = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: MemoryLayout<AudioBufferList>.alignment)
+        defer { raw.deallocate() }
+        guard AudioObjectGetPropertyData(id, &addr, 0, nil, &size, raw) == noErr else { return false }
+        let list = UnsafeMutableAudioBufferListPointer(raw.assumingMemoryBound(to: AudioBufferList.self))
+        return list.contains { $0.mNumberChannels > 0 }
+    }
+
+    private static func builtInInputDeviceID() -> UInt32? {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDevices,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size) == noErr,
+              size > 0 else { return nil }
+        let count = Int(size) / MemoryLayout<AudioDeviceID>.size
+        var ids = [AudioDeviceID](repeating: 0, count: count)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &ids) == noErr else {
+            return nil
+        }
+        return ids.first { deviceTransportType($0) == kAudioDeviceTransportTypeBuiltIn && hasInputChannels($0) }
+    }
+
+    private func installConfigObserver() {
+        configObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: engine,
+            queue: nil
+        ) { [weak self] _ in
+            self?.deliveryQueue.async { [weak self] in
+                self?.handleConfigurationChange()
+            }
+        }
+    }
+
+    private func removeConfigObserver() {
+        if let observer = configObserver {
+            NotificationCenter.default.removeObserver(observer)
+            configObserver = nil
+        }
+    }
+
+    private func handleConfigurationChange() {
+        var callback: (() -> Void)?
+        engineLock.withLock {
+            guard running else { return }
+            removeConfigObserver()
+            engine.inputNode.removeTap(onBus: 0)
+            engine.stop()
+            let (tail, onChunk) = stateLock.withLock { () -> (Data?, ((Data) -> Void)?) in
+                _running = false
+                _converter = nil
+                return (_chunker.flush(), _onChunk)
+            }
+            if let tail, let onChunk {
+                deliveryQueue.async { onChunk(tail) }
+            }
+            try? start()
+            callback = stateLock.withLock { _onRouteChange }
+        }
+        callback?()
     }
 
     /// The format the microphone tap is installed with: the input hardware's
@@ -189,19 +373,49 @@ public final class MicStreamer: MicrophoneStreaming {
     }
 
     public func stop() {
-        guard running else { return }
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
-        running = false
-        if let tail = chunker.flush() { onChunk?(tail) }
+        let flush: (Data?, ((Data) -> Void)?) = engineLock.withLock {
+            guard running else { return (nil, nil) }
+            removeConfigObserver()
+            engine.inputNode.removeTap(onBus: 0)
+            engine.stop()
+            return stateLock.withLock {
+                _running = false
+                _converter = nil
+                return (_chunker.flush(), _onChunk)
+            }
+        }
+        if let tail = flush.0, let onChunk = flush.1 {
+            deliveryQueue.async { onChunk(tail) }
+        }
     }
 
     /// Public so tests can feed generated buffers without a microphone.
     public func handle(_ buf: AVAudioPCMBuffer) {
-        if converter == nil { converter = PCMConverter(from: buf.format) }
-        guard let samples = converter?.convert(buf), !samples.isEmpty else { return }
-        onLevel?(AudioLevel.level(samples))
-        for c in chunker.push(samples) { onChunk?(c) }
+        processBuffer(buf, asyncDelivery: false)
+    }
+
+    private func processBuffer(_ buf: AVAudioPCMBuffer, asyncDelivery: Bool) {
+        let payload: (Double, [Data], ((Double) -> Void)?, ((Data) -> Void)?)? = stateLock.withLock {
+            if _converter == nil ||
+                _converter?.inputFormat.sampleRate != buf.format.sampleRate ||
+                _converter?.inputFormat.channelCount != buf.format.channelCount {
+                _converter = PCMConverter(from: buf.format)
+            }
+            guard let samples = _converter?.convert(buf), !samples.isEmpty else { return nil }
+            let level = AudioLevel.level(samples)
+            let chunks = _chunker.push(samples)
+            return (level, chunks, _onLevel, _onChunk)
+        }
+        guard let (level, chunks, onLevel, onChunk) = payload else { return }
+        if asyncDelivery {
+            deliveryQueue.async {
+                onLevel?(level)
+                for c in chunks { onChunk?(c) }
+            }
+        } else {
+            onLevel?(level)
+            for c in chunks { onChunk?(c) }
+        }
     }
 }
 

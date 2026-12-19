@@ -35,7 +35,8 @@ public struct SpeechEndpoint: Equatable {
     /// The room: follows quiet blocks only, so a long sentence never raises
     /// it and turns the end of that sentence into "quiet".
     private var floorDB = -65.0
-    private var quietest: Double?
+    private var calibrationQuiet: [Double] = []
+    private var calibrationMinDB: Double?
 
     public init() {}
 
@@ -57,10 +58,19 @@ public struct SpeechEndpoint: Equatable {
         samples += n
         let db = Self.decibels(pcm)
         if Double(samples) <= calibration * Double(Self.sampleRate) {
-            let q = min(quietest ?? db, db)
-            quietest = q
-            floorDB = min(-40, max(-75, q))
+            calibrationMinDB = min(calibrationMinDB ?? db, db)
+            // Ignore speech-level blocks so immediate talking on click-to-talk never poisons floorDB.
+            if db <= -38 {
+                calibrationQuiet.append(db)
+                let sorted = calibrationQuiet.sorted()
+                let q = sorted[sorted.count / 4]
+                floorDB = min(-40, max(-75, q))
+            }
             return .listening
+        }
+        if calibrationQuiet.isEmpty, let quietest = calibrationMinDB {
+            floorDB = min(-40, max(-75, quietest))
+            calibrationMinDB = nil
         }
         let speech = db > max(-52, floorDB + 10)
         if speech {

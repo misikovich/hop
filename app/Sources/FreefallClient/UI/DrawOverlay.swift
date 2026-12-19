@@ -12,6 +12,33 @@ public final class DrawingStore: ObservableObject {
     @Published public private(set) var paused = false
     /// Card and answer frames as laid out (global points), for clicks.
     public var cardFrames: [String: CGRect] = [:]
+    /// Display an unanchored AnswerCard was created on, so it stays put across monitors.
+    public var cardDisplays: [String: CGDirectDisplayID] = [:]
+    /// Preferred display for unanchored answer cards (Hop's camera display).
+    public var preferredAnswerDisplay: CGDirectDisplayID?
+    /// Hop's current global anchor point, used to center unanchored answers below Hop.
+    @Published public var companionAnchor: CGPoint?
+    /// Bottom edge (global Y) of the visible status/confirm pill under Hop, if any.
+    @Published public var companionPillBottomY: CGFloat?
+
+    public func updateCompanion(anchor: CGPoint?, pillBottomY: CGFloat?) {
+        let anchorChanged: Bool = {
+            switch (companionAnchor, anchor) {
+            case (nil, nil): return false
+            case (let a?, let b?): return abs(a.x - b.x) > 0.5 || abs(a.y - b.y) > 0.5
+            default: return true
+            }
+        }()
+        if anchorChanged { companionAnchor = anchor }
+        let pillChanged: Bool = {
+            switch (companionPillBottomY, pillBottomY) {
+            case (nil, nil): return false
+            case (let a?, let b?): return abs(a - b) > 0.5
+            default: return true
+            }
+        }()
+        if pillChanged { companionPillBottomY = pillBottomY }
+    }
     /// Elements drawings follow (`box #N`), re-read by the tracker.
     var elements: [String: AXNode] = [:]
     /// What the brain should hear: cleared, dismissed, moved, paused.
@@ -21,18 +48,30 @@ public final class DrawingStore: ObservableObject {
 
     public var items: [DrawItem] { board.items }
 
+    /// True for unanchored `answer "..."` items, which route to Hop's SpeechBubble
+    /// instead of rendering a separate AnswerCard window.
+    public static func isUnanchoredAnswer(_ item: DrawItem) -> Bool {
+        item.spec.shape == .answer && item.spec.nums.isEmpty && item.spec.element == nil
+    }
+
     /// Add a drawing. Throws `draw_limit` (too many kept or on screen) or `draw_paused`.
     public func add(_ item: DrawItem, element: AXNode? = nil) throws {
         if paused { throw DrawError.limit("draw_paused: the user turned drawing off") }
         let evicted = try board.add(item)
         for id in evicted { forget(id) }
         if let element { elements[item.id] = element }
+        if item.spec.shape == .answer && item.spec.nums.isEmpty && item.spec.element == nil {
+            cardDisplays[item.id] = preferredAnswerDisplay ?? OverlayGeometry.display(for: Displays.pointer, in: Displays.all())?.id
+        } else {
+            cardDisplays[item.id] = nil
+        }
         now = BuddyModel.now
     }
 
     func forget(_ id: String) {
         elements[id] = nil
         cardFrames[id] = nil
+        cardDisplays[id] = nil
         lastMoved[id] = nil
         if hover == id { hover = nil }
     }
@@ -59,6 +98,7 @@ public final class DrawingStore: ObservableObject {
         guard board.clear() > 0 else { return }
         elements.removeAll()
         cardFrames.removeAll()
+        cardDisplays.removeAll()
         lastMoved.removeAll()
         hover = nil
         if byUser { onEvent?(DrawEvent(kind: .cleared, ids: names, byUser: true)) }
@@ -119,18 +159,32 @@ public final class DrawingStore: ObservableObject {
         if items.contains(where: { $0.name == nil }) { onEvent?(DrawEvent(kind: .moved, byUser: false)) }
     }
 
-    /// One frame: advance the clock, drop faded drawings.
+    /// True when any item is still fading in, drawing on, or fading out.
+    func needsFrame(at t: Double) -> Bool {
+        board.items.contains { item in
+            let fadingIn = t < item.start + DrawItem.fadeIn + 0.05
+            let drawing = item.drawTime > 0 && t < item.start + item.drawTime + 0.05
+            let fadingOut = item.until != .infinity && t >= item.until - 0.05
+            return fadingIn || drawing || fadingOut
+        }
+    }
+
+    /// One frame: advance the clock only while animating or fading, and drop faded drawings.
     func tick(_ t: Double) {
         settleMoves(at: t)
         guard !board.items.isEmpty else { return }
         let before = board.items.count
         board.expire(at: t)
-        if board.items.count != before {
+        let expired = board.items.count != before
+        if expired {
             let ids = Set(board.items.map(\.id))
             for k in Array(elements.keys) where !ids.contains(k) { elements[k] = nil }
             for k in Array(cardFrames.keys) where !ids.contains(k) { cardFrames[k] = nil }
+            for k in Array(cardDisplays.keys) where !ids.contains(k) { cardDisplays[k] = nil }
         }
-        now = t
+        if expired || needsFrame(at: t) {
+            now = t
+        }
     }
 }
 
@@ -178,8 +232,7 @@ enum DrawHitTest {
         case .step:
             var out = [CGRect(x: a.x - 13, y: a.y - 13, width: 26, height: 26)]
             if let l = it.spec.text, !l.isEmpty {
-                var at = DrawMetrics.labelAnchor(for: it, bounds: bounds)
-                if it.spec.icon != nil { at.x += 9 }
+                let at = DrawMetrics.labelAnchor(for: it, bounds: bounds)
                 out.append(DrawMetrics.labelRect(l, icon: it.spec.icon, at: at))
             }
             return out
@@ -289,7 +342,7 @@ public final class DrawOverlayController {
             let p = DrawPanel(display: d, mainHeight: mainH)
             p.controller = self
             p.sharingType = visibleToModel ? .readOnly : .none
-            p.contentView = FirstClickHostingView(rootView: DrawLayerView(store: store, bounds: OverlayGeometry.frame(of: d),
+            p.contentView = FirstClickHostingView(rootView: DrawLayerView(store: store, displayID: d.id, bounds: OverlayGeometry.frame(of: d),
                                                                           controller: self))
             p.orderFrontRegardless()
             OwnWindows.set(p.windowNumber, ignoresMouseEvents: true)
@@ -305,7 +358,7 @@ public final class DrawOverlayController {
     /// One frame (main thread, 60 Hz).
     func step(pointer: CGPoint, now t: Double) {
         store.tick(t)
-        let items = store.items
+        let items = store.items.filter { !DrawingStore.isUnanchoredAnswer($0) }
         let hit = items.isEmpty ? nil : DrawHitTest.hit(pointer, items: items, cards: store.cardFrames, hover: store.hover,
                                                         time: t, bounds: bounds(for:))
         let hover: String? = { if case .shape(let i)? = hit { return i }; if case .close(let i)? = hit { return i }; return nil }()
@@ -336,7 +389,8 @@ public final class DrawOverlayController {
             return false
         }
         let p = Displays.pointer
-        guard let hit = DrawHitTest.hit(p, items: store.items, cards: store.cardFrames, hover: store.hover, time: store.now,
+        let visibleItems = store.items.filter { !DrawingStore.isUnanchoredAnswer($0) }
+        guard let hit = DrawHitTest.hit(p, items: visibleItems, cards: store.cardFrames, hover: store.hover, time: store.now,
                                         bounds: bounds(for:)) else { return false }
         let right = e.type == .rightMouseDown || e.modifierFlags.contains(.control)
         switch hit {
@@ -444,22 +498,29 @@ public final class DrawOverlayController {
     }
 }
 
-/// The panel's root: re-renders on every store change (60 Hz while drawings animate).
+/// The panel's root: re-renders while drawings animate, fade, or change.
 struct DrawLayerView: View {
     @ObservedObject var store: DrawingStore
+    let displayID: CGDirectDisplayID
     let bounds: CGRect
     weak var controller: DrawOverlayController?
 
     var body: some View {
-        DrawLayerContent(items: store.items.filter { touches($0) }, time: store.now, bounds: bounds, hover: store.hover,
+        DrawLayerContent(items: store.items.filter { !DrawingStore.isUnanchoredAnswer($0) && touches($0) }, time: store.now, bounds: bounds, hover: store.hover,
                          pointer: Displays.pointer,
+                         companionAnchor: store.companionAnchor,
+                         companionPillBottomY: store.companionPillBottomY,
                          onDismiss: { [weak store] id in store?.dismiss(id: id) },
                          onCardFrame: { [weak store] id, r in store?.cardFrames[id] = r })
     }
 
     func touches(_ it: DrawItem) -> Bool {
         if it.isCard {
-            // A card belongs to the display of its anchor (or the pointer's, for an answer without one).
+            if it.spec.shape == .answer && it.spec.nums.isEmpty && it.spec.element == nil,
+               let pinnedDisplay = store.cardDisplays[it.id] {
+                if pinnedDisplay == displayID { return true }
+                if Displays.all().contains(where: { $0.id == pinnedDisplay }) { return false }
+            }
             let p = it.spec.shape == .answer && it.spec.nums.isEmpty && it.spec.element == nil ? Displays.pointer : it.place.anchor
             return bounds.contains(p) || (OverlayGeometry.display(for: p, in: Displays.all()).map {
                 OverlayGeometry.frame(of: $0) == bounds } ?? false)

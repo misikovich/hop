@@ -67,8 +67,14 @@ public final class Executor {
     public private(set) var pressedAt: CGPoint?
     /// Our own pid, never targeted.
     let ownPID = ProcessInfo.processInfo.processIdentifier
+    private let targetLock = NSLock()
+    private var _lastPID: pid_t?
+    private var _launchingPath: String?
     /// Where the last pid-targeted command went (keyboard follows the last click).
-    public private(set) var lastPID: pid_t?
+    public private(set) var lastPID: pid_t? {
+        get { targetLock.withLock { _lastPID } }
+        set { targetLock.withLock { _lastPID = newValue } }
+    }
     /// Background mode tries AX before events. Off = always CGEventPostToPid.
     public var preferAX = true
     /// OS events actually posted (not planned), for proofs and tests.
@@ -228,6 +234,18 @@ public final class Executor {
 
     // MARK: - Target resolution
 
+    /// Non-blocking snapshot of where pointless commands would currently go.
+    /// Safe to read from the main thread: never calls `waitRunning()` / `usleep`.
+    public var currentTargetPID: pid_t? {
+        if let bound = boundTarget() { return bound.pid }
+        if let name = targetApp { return Apps.find(name)?.processIdentifier }
+        let snapshot = targetLock.withLock { (_lastPID, _launchingPath) }
+        if let last = snapshot.0 { return last }
+        if snapshot.1 != nil { return nil }
+        if let f = Apps.frontmost?.processIdentifier, f != ownPID { return f }
+        return nil
+    }
+
     public func targetPID(at point: CGPoint?) -> pid_t? {
         if let name = targetApp {
             return Apps.find(name)?.processIdentifier
@@ -256,7 +274,9 @@ public final class Executor {
         injected.begin()
         defer { injected.end() }
         let browser = nextBrowser
-        clearBrowserChoice()
+        if !cmd.isGuideSafe {
+            clearBrowserChoice()
+        }
         let selection = selectedAll
         selectedAll = nil
         // Guide never acts: refused before planning, so nothing is posted or held.
@@ -451,12 +471,15 @@ public final class Executor {
         case .press(let keys) where Self.isSelectAll(keys, held: planHeld):
             if let node = app.focused, node.pid == pid, node.isText, !node.isSecure {
                 guard let process = ProcessIdentity.of(pid) else { return fail("stale_target") }
-                return selectAll(field: AXTextField(node), pid: pid, planned: planned) { requested in
+                let out = selectAll(field: AXTextField(node), pid: pid, planned: planned) { requested in
                     guard ProcessIdentity.stillBound(process, current: ProcessIdentity.of(pid)),
                           let focused = app.focused, focused.pid == pid, CFEqual(focused.element, node.element),
                           focused.isText, !focused.isSecure, focused.enabled else { return false }
                     return requested.map { CFEqual($0.element, focused.element) } ?? true
                 }
+                if out.ok || out.error != "selection_unverified" { return out }
+                // Electron/Slack/Chrome omnibox may reject AXSelectedTextRange writes;
+                // fall through to pid-events (cmd+a) with selectedAll still nil.
             }
         case .press(let keys) where keys.count == 1:
             if let out = axPress(keys[0], app: app, planned: planned) { return out }
@@ -486,12 +509,14 @@ public final class Executor {
             if n.isText {
                 let t = clock.now()
                 guard n.set(kAXFocusedAttribute, kCFBooleanTrue) else { return nil }
+                let isFocused = AXNode.application(pid: n.pid).focused.map { CFEqual($0.element, n.element) } ?? false
+                guard isFocused else { return nil }
                 lastFocused = n
                 var obs = n.summary
-                obs["focused"] = String(AXNode.application(pid: n.pid).focused.map { CFEqual($0.element, n.element) } ?? false)
+                obs["focused"] = "true"
                 return ExecOutcome(ok: true, via: "ax-focus", postedAt: t, observed: obs, planned: planned, cursor: cursor)
             }
-            if AXNode.pressRoles.contains(n.role), n.actions.contains(kAXPressAction) {
+            if n.isPressable, n.actions.contains(kAXPressAction) {
                 let t = clock.now()
                 guard n.perform(kAXPressAction) else { return nil }
                 return ExecOutcome(ok: true, via: "ax-press", postedAt: t, observed: n.summary, planned: planned, cursor: cursor)
@@ -580,8 +605,13 @@ public final class Executor {
         }
         let t = clock.now()
         let expected = Self.normalizeAXText(text)
+        let matchesExpected: (String) -> Bool = { raw in
+            let actual = Self.normalizeAXText(raw)
+            if actual == expected { return true }
+            return !expected.hasSuffix("\n") && actual == expected + "\n"
+        }
         guard let attribute = [kAXSelectedTextAttribute, kAXValueAttribute].first(where: field.isSettable),
-              field.set(attribute, text), waitForAXValue(field, matching: { Self.normalizeAXText($0) == expected }) != nil else {
+              field.set(attribute, text), waitForAXValue(field, matching: matchesExpected) != nil else {
             // An ambiguous write must never be retried as an append.
             return ExecOutcome(ok: false, error: "replacement_unverified", via: "none")
         }
@@ -750,11 +780,25 @@ public final class Executor {
     public var targetBrowser: () -> URL? = { nil }
     public var defaultHandler: (URL) -> URL? = { NSWorkspace.shared.urlForApplication(toOpen: $0) }
 
+    static func canonicalBundleURL(_ url: URL) -> URL {
+        url.resolvingSymlinksInPath().standardizedFileURL
+    }
+
+    static func sameBundle(_ a: URL, _ b: URL) -> Bool {
+        if canonicalBundleURL(a) == canonicalBundleURL(b) { return true }
+        if let idA = Bundle(url: a)?.bundleIdentifier, !idA.isEmpty,
+           let idB = Bundle(url: b)?.bundleIdentifier, !idB.isEmpty,
+           idA.caseInsensitiveCompare(idB) == .orderedSame {
+            return true
+        }
+        return false
+    }
+
     /// With a target app, `open` may only bring that app forward.
     func isTargetApp(_ path: String) -> Bool {
         guard let t = targetApp?.lowercased() else { return true }
-        let url = URL(fileURLWithPath: path).standardizedFileURL
-        if let running = Apps.find(t)?.bundleURL?.standardizedFileURL, running == url { return true }
+        let url = Self.canonicalBundleURL(URL(fileURLWithPath: path))
+        if let running = Apps.find(t)?.bundleURL, Self.sameBundle(running, url) { return true }
         if url.deletingPathExtension().lastPathComponent.lowercased() == t { return true }
         return Bundle(url: url)?.bundleIdentifier?.lowercased() == t
     }
@@ -769,13 +813,17 @@ public final class Executor {
         ["https", "http"].allSatisfy { scheme in
             guard let sample = URL(string: "\(scheme)://example.com") else { return false }
             return NSWorkspace.shared.urlsForApplications(toOpen: sample).contains {
-                $0.standardizedFileURL == bundle.standardizedFileURL
+                sameBundle($0, bundle)
             }
         }
     }
 
     var isBrowser: (URL) -> Bool = Executor.registeredBrowser
-    private var nextBrowser: URL?
+    private var _nextBrowser: URL?
+    private var nextBrowser: URL? {
+        get { targetLock.withLock { _nextBrowser } }
+        set { targetLock.withLock { _nextBrowser = newValue } }
+    }
     func clearBrowserChoice() { nextBrowser = nil }
 
     func open(_ name: String, browserChoice: URL? = nil) -> ExecOutcome {
@@ -845,7 +893,16 @@ public final class Executor {
                 }
             case .link(let url, let browser):
                 // A following key must not go to the app used before the link.
-                lastPID = (browser ?? defaultHandler(url)).flatMap { runningPID($0.path) }
+                if let targetBundle = browser ?? defaultHandler(url) {
+                    if let pid = runningPID(targetBundle.path) {
+                        lastPID = pid
+                    } else {
+                        lastPID = nil
+                        launchingPath = targetBundle.path
+                    }
+                } else {
+                    lastPID = nil
+                }
             case .folder:
                 // Finder owns the newly opened folder. Never send the next
                 // shortcut to the previous background application.
@@ -856,7 +913,8 @@ public final class Executor {
         }
         var observed = ["open": kind]
         if mode == .drive, case .app(let path) = target, let pid = runningPID(path),
-           let app = NSRunningApplication(processIdentifier: pid), app.bundleURL?.path == path {
+           let app = NSRunningApplication(processIdentifier: pid),
+           let appURL = app.bundleURL, Self.sameBundle(appURL, URL(fileURLWithPath: path)) {
             observed["opened_app"] = app.localizedName
         }
         return ExecOutcome(ok: true, via: "workspace", postedAt: t, observed: observed)
@@ -892,13 +950,19 @@ public final class Executor {
 
     /// The running process for an app bundle path. Replaceable in tests.
     public var runningPID: (String) -> pid_t? = { path in
-        let url = URL(fileURLWithPath: path).standardizedFileURL
-        return NSWorkspace.shared.runningApplications.first { $0.bundleURL?.standardizedFileURL == url }?.processIdentifier
+        let url = URL(fileURLWithPath: path)
+        return NSWorkspace.shared.runningApplications.first {
+            guard let b = $0.bundleURL else { return false }
+            return Executor.sameBundle(b, url)
+        }?.processIdentifier
     }
 
     /// The app a Background `open` launched that was not in the running list
     /// yet (bundle path); nil once found, or after a click names another app.
-    public private(set) var launchingPath: String?
+    public private(set) var launchingPath: String? {
+        get { targetLock.withLock { _launchingPath } }
+        set { targetLock.withLock { _launchingPath = newValue } }
+    }
     /// How long a key line waits for that app to appear. Replaceable in tests.
     public var launchWait: TimeInterval = 2.0
 
@@ -933,8 +997,11 @@ public final class Executor {
         func fail(_ why: String, _ detail: String? = nil) -> ExecOutcome {
             ExecOutcome(ok: false, error: why, via: "none", observed: detail.map { ["detail": $0] } ?? [:])
         }
+        if !cmd.isGuideSafe { clearBrowserChoice() }
         if mode == .guide && !cmd.isGuideSafe { return fail(Self.guideRefusal) }
-        guard let name = targetApp, let pid = Apps.find(name)?.processIdentifier else { return fail("no_target_app") }
+        guard targetApp != nil, let pid = boundTarget()?.pid ?? targetApp.flatMap({ Apps.find($0)?.processIdentifier }) else {
+            return fail("no_target_app")
+        }
         guard expected.pid == pid, node.pid == pid else { return fail("off_target_element") }
         let now = ElementReader.snapshot(node)
         if let why = ElementCheck.changed(expected, now) { return fail("stale_target", why) }

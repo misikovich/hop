@@ -59,6 +59,7 @@ public final class DemoCard: ObservableObject {
 
 /// Every buddy state side by side, with its pill, like the design strip.
 public struct BuddySheetView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduce
     public init() {}
     let states: [(BuddyState, String, String)] = [
         (.idle, "Idle", "Waits offscreen"),
@@ -71,7 +72,7 @@ public struct BuddySheetView: View {
     ]
 
     public var body: some View {
-        TimelineView(.animation) { ctx in
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduce)) { ctx in
             let t = ctx.date.timeIntervalSinceReferenceDate
             HStack(spacing: 12) {
                 ForEach(states, id: \.0) { s in
@@ -79,12 +80,20 @@ public struct BuddySheetView: View {
                         ZStack {
                             Theme.Palette.surfaceSunken
                             VStack(spacing: 14) {
-                                let level = 0.45 + 0.35 * sin(t * 5)
-                                BuddyView(state: s.0, micLevel: level, time: t)
+                                let level = reduce ? 0.5 : (0.45 + 0.35 * sin(t * 5))
+                                let errorCycle = t.truncatingRemainder(dividingBy: 3.0)
+                                let errorFlash = s.0 == .error ? (errorCycle < 0.4 ? 1 - errorCycle / 0.4 : 0.4) : 0
+                                let errorShake: CGFloat = (s.0 == .error && !reduce && errorCycle < 0.4)
+                                    ? 5 * sin(errorCycle / 0.4 * 3 * 2 * .pi) * (1 - errorCycle / 0.4)
+                                    : 0
+                                let burst: Double? = s.0 == .done ? t.truncatingRemainder(dividingBy: 2.2) : nil
+                                BuddyView(state: s.0, micLevel: s.0 == .listening ? level : 0, time: t,
+                                          burst: burst, errorFlash: errorFlash)
+                                    .offset(x: errorShake)
                                     .scaleEffect(1.6)
                                     .frame(width: 48, height: 48)
                                 if s.0 != .idle {
-                                    LabelPill(state: s.0, text: s.1, time: t, micLevel: level, onStop: {})
+                                    LabelPill(state: s.0, text: s.1, time: t, micLevel: s.0 == .listening ? level : 0, onStop: {})
                                 } else {
                                     Color.clear.frame(height: 26)
                                 }

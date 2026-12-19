@@ -59,6 +59,7 @@ public enum OnDeviceSpeechError: Error, Equatable {
     case notOnDevice
     case noAudio
     case nothingHeard
+    case timedOut
 }
 
 /// The real recognizer. Tests use a fake: nothing here touches the microphone,
@@ -103,6 +104,34 @@ public final class AppleOnDeviceSpeech: OnDeviceRecognizer {
         return b
     }
 
+    public static let timeoutSeconds: TimeInterval = 12
+
+    static func withTimeout<T: Sendable>(
+        seconds: TimeInterval,
+        cancel: @escaping @Sendable () -> Void,
+        start: @escaping (@escaping @Sendable (Result<T, Error>) -> Void) -> Void
+    ) async throws -> T {
+        let once = Once()
+        let timerBox = WorkBox()
+        return try await withCheckedThrowingContinuation { c in
+            let finish: @Sendable (Result<T, Error>) -> Void = { result in
+                timerBox.cancel()
+                if once.take() {
+                    c.resume(with: result)
+                }
+            }
+            let item = DispatchWorkItem {
+                if once.take() {
+                    cancel()
+                    c.resume(throwing: OnDeviceSpeechError.timedOut)
+                }
+            }
+            timerBox.set(item)
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + seconds, execute: item)
+            start(finish)
+        }
+    }
+
     public func transcribe(_ pcm: Data, locale: Locale) async throws -> String {
         guard let recognizer = SFSpeechRecognizer(locale: locale), recognizer.supportsOnDeviceRecognition else {
             throw OnDeviceSpeechError.notOnDevice
@@ -111,19 +140,58 @@ public final class AppleOnDeviceSpeech: OnDeviceRecognizer {
         let request = Self.request()
         request.append(buffer)
         request.endAudio()
-        let once = Once()
-        return try await withCheckedThrowingContinuation { c in
-            _ = recognizer.recognitionTask(with: request) { result, error in
-                if let error {
-                    if once.take() { c.resume(throwing: error) }
-                } else if let result, result.isFinal {
-                    let text = result.bestTranscription.formattedString
-                    if once.take() {
-                        if text.isEmpty { c.resume(throwing: OnDeviceSpeechError.nothingHeard) } else { c.resume(returning: text) }
+        let taskBox = RecognitionTaskBox()
+        return try await Self.withTimeout(
+            seconds: Self.timeoutSeconds,
+            cancel: { taskBox.cancel() },
+            start: { finish in
+                let task = recognizer.recognitionTask(with: request) { result, error in
+                    if let error {
+                        taskBox.clear()
+                        finish(.failure(error))
+                    } else if let result, result.isFinal {
+                        taskBox.clear()
+                        let text = result.bestTranscription.formattedString
+                        if text.isEmpty {
+                            finish(.failure(OnDeviceSpeechError.nothingHeard))
+                        } else {
+                            finish(.success(text))
+                        }
                     }
                 }
+                taskBox.set(task)
             }
+        )
+    }
+}
+
+/// Retains and cancels the active speech recognition task safely across threads.
+private final class RecognitionTaskBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: SFSpeechRecognitionTask?
+    func set(_ value: SFSpeechRecognitionTask) { lock.withLock { task = value } }
+    func clear() { lock.withLock { task = nil } }
+    func cancel() {
+        let current = lock.withLock { () -> SFSpeechRecognitionTask? in
+            let t = task
+            task = nil
+            return t
         }
+        current?.cancel()
+    }
+}
+
+private final class WorkBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var work: DispatchWorkItem?
+    func set(_ value: DispatchWorkItem) { lock.withLock { work = value } }
+    func cancel() {
+        let current = lock.withLock { () -> DispatchWorkItem? in
+            let w = work
+            work = nil
+            return w
+        }
+        current?.cancel()
     }
 }
 

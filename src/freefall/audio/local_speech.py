@@ -15,8 +15,10 @@ the model files are downloaded, each checked against its SHA-256.
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import importlib.metadata
+import math
 import os
 import shutil
 import sys
@@ -368,6 +370,48 @@ def language(supported: tuple[str, ...]) -> str:
     return supported[0]
 
 
+@functools.lru_cache(maxsize=8)
+def _lowpass_kernel(half: int, cutoff: float, scale: float = 1.0, beta: float = 6.0):
+    import numpy as np
+
+    t = np.arange(-half, half + 1, dtype=np.float64)
+    h = np.sinc(2.0 * cutoff * t) * np.kaiser(len(t), beta)
+    h /= h.sum()
+    return (h * scale).astype(np.float32)
+
+
+def resample_wave(wave, src_rate: int, dst_rate: int = RATE):
+    """Anti-aliased pure-NumPy Kaiser-windowed low-pass FIR resampler."""
+    import numpy as np
+
+    if src_rate == dst_rate or len(wave) == 0:
+        return wave.astype(np.float32, copy=False)
+    n_out = int(len(wave) * dst_rate / src_rate)
+    if n_out <= 0:
+        return np.empty(0, dtype=np.float32)
+    x = wave.astype(np.float32, copy=False)
+    divisor = math.gcd(src_rate, dst_rate)
+    up = dst_rate // divisor
+    down = src_rate // divisor
+    if up <= 16 and down <= 16:
+        half = 12 * max(up, down)
+        cutoff = 0.45 / max(up, down)
+        kernel = _lowpass_kernel(half, cutoff, float(up))
+        upsampled = np.zeros(len(x) * up, dtype=np.float32)
+        upsampled[::up] = x
+        filtered = np.convolve(upsampled, kernel, mode="full")
+        return filtered[half : half + n_out * down : down].astype(np.float32, copy=False)
+    if src_rate > dst_rate:
+        ratio = dst_rate / src_rate
+        half = max(16, int(12 / ratio))
+        kernel = _lowpass_kernel(half, 0.45 * ratio)
+        # Keep output length equal to len(x) even for very short buffers (< len(kernel)).
+        padded = np.convolve(x, kernel, mode="full")
+        x = padded[half : half + len(x)].astype(np.float32, copy=False)
+    at = np.arange(n_out, dtype=np.float64) * src_rate / dst_rate
+    return np.interp(at, np.arange(len(x), dtype=np.float64), x).astype(np.float32)
+
+
 class Model:
     def __init__(self, spec: str):
         import numpy as np
@@ -388,12 +432,15 @@ class Model:
         np = self.np
         wave = np.frombuffer(pcm[: len(pcm) // 2 * 2], np.int16).astype(np.float32) / 32768
         if rate != RATE and len(wave):
-            at = np.arange(int(len(wave) * RATE / rate)) * rate / RATE
-            wave = np.interp(at, np.arange(len(wave)), wave).astype(np.float32)
+            wave = resample_wave(wave, rate, RATE)
         if len(wave) < RATE // 10:
             return ""
         # The loaded model is shared. Override its default only for this utterance.
-        options = {"language": language_hint} if language_hint in MODELS[self.spec].languages else self.options
+        model = MODELS[self.spec]
+        if language_hint and (language_hint in model.languages or model.kind == "whisper"):
+            options = {"language": language_hint}
+        else:
+            options = self.options
         return str(self.asr.recognize(wave, sample_rate=RATE, **options)).strip()
 
 

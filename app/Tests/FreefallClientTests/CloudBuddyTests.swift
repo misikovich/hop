@@ -96,4 +96,64 @@ import Testing
         model.advance(pointer: .zero, now: BuddyModel.now + 3)
         #expect(model.confirm != nil && model.pose.cloud != nil)
     }
+
+    @Test func allSevenStatesHaveDistinctExpressions() {
+        let idle = CloudMotion(age: 1, pointer: .zero, state: .idle, reduce: false)
+        let listening = CloudMotion(age: 1, pointer: .zero, state: .listening, reduce: false)
+        let thinking = CloudMotion(age: 1, pointer: .zero, state: .thinking, reduce: false)
+        let working = CloudMotion(age: 1, pointer: .zero, state: .working, reduce: false)
+        let waiting = CloudMotion(age: 1, pointer: .zero, state: .waiting, reduce: false)
+        let error = CloudMotion(age: 1, pointer: .zero, state: .error, reduce: false)
+        let done = CloudMotion(age: 1, pointer: .zero, state: .done, reduce: false)
+
+        #expect(idle.state == .idle && !idle.smile && idle.eyeTilt == 0)
+        #expect(listening.state == .listening && listening.eyes > idle.eyes && listening.eyeWidth > 1)
+        #expect(thinking.state == .thinking && thinking.gaze.width > 0 && thinking.gaze.height < 0 && thinking.shimmer > 0)
+        #expect(working.state == .working && working.eyes < idle.eyes && working.eyeTilt > 0)
+        #expect(waiting.state == .waiting && waiting.lift > idle.lift && waiting.eyes > idle.eyes)
+        #expect(error.state == .error && error.eyes < working.eyes && error.eyeTilt > working.eyeTilt)
+        #expect(done.state == .done && done.smile)
+    }
+
+    @Test func hopDoesNotSnapOpenMidBlink() {
+        let midBlinkNoHop = CloudMotion(age: 2.4, pointer: .zero, hop: nil, reduce: false)
+        let midBlinkWithHop = CloudMotion(age: 2.4, pointer: .zero, hop: 0.25, reduce: false)
+        #expect(midBlinkNoHop.eyes < 0.2)
+        #expect(midBlinkWithHop.eyes <= midBlinkNoHop.eyes)
+    }
+
+    @Test func reduceMotionPreservesSemanticExpressionsWithoutMovement() {
+        let done = CloudMotion(age: 1, pointer: CGSize(width: 80, height: 40), state: .done, reduce: true)
+        let error = CloudMotion(age: 1, pointer: .zero, state: .error, reduce: true)
+        let thinking = CloudMotion(age: 1, pointer: .zero, state: .thinking, reduce: true)
+        #expect(done.smile && done.scale == 1 && done.lift == 0 && done.roll == 0)
+        #expect(error.eyes < 0.6 && error.eyeTilt > 0 && error.scale == 1 && error.lift == 0)
+        #expect(thinking.gaze.width > 0 && thinking.gaze.height < 0 && thinking.lift == 0)
+    }
+
+    @Test func workingStateGazesTowardTargetWhileWaitingTracksPointer() throws {
+        var now = 100.0
+        let model = BuddyModel()
+        model.clock = { now }
+        model.reduceMotion = { false }
+        model.followPointer = false
+        model.cameraAnchor = CGPoint(x: 700, y: 72)
+
+        let targetLeft = CGPoint(x: 200, y: 500)
+        let pointerRight = CGPoint(x: 1300, y: 120)
+
+        model.set(state: .working)
+        model.fly(to: targetLeft)
+        now += 2.0
+        model.advance(pointer: pointerRight, now: now)
+        #expect(model.pose.tip == targetLeft && model.pose.pointing)
+        let workingGaze = try #require(model.pose.cloud?.gaze)
+        #expect(workingGaze.width < 0 && workingGaze.height > 0)
+
+        model.requestConfirm(id: "c1", summary: "Click Save", countdown: 10)
+        now += 0.1
+        model.advance(pointer: pointerRight, now: now)
+        let waitingGaze = try #require(model.pose.cloud?.gaze)
+        #expect(waitingGaze.width > 0)
+    }
 }

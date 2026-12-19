@@ -11,7 +11,26 @@ extension AXNode: ContextNode {}
 public enum AXSearch {
     static let roles: Set<String> = AXNode.textRoles.union(AXNode.pressRoles).union([
         "AXStaticText", "AXCell", "AXRow", "AXImage", "AXLink", "AXDisclosureTriangle",
+        "AXSlider", "AXIncrementor", "AXColorWell",
     ])
+
+    private static let baseAttrs: [String] = [
+        kAXRoleAttribute,
+        kAXSubroleAttribute,
+        kAXTitleAttribute,
+        kAXDescriptionAttribute,
+        kAXPositionAttribute,
+        kAXSizeAttribute,
+        kAXChildrenAttribute,
+    ]
+
+    private static let detailAttrs: [String] = [
+        kAXIdentifierAttribute,
+        "AXPlaceholderValue",
+        kAXHelpAttribute,
+        kAXValueAttribute,
+        kAXEnabledAttribute,
+    ]
 
     /// The app AX may read. With a target set, only that target: the process
     /// instance the capture is bound to (pid plus start time) when there is
@@ -53,9 +72,24 @@ public enum AXSearch {
     /// The walk behind `elements` and the element table (`ElementReader`):
     /// each listed element with its AX handle.
     static func collect(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int) -> (String?, [(AXNode, AXElementInfo)]) {
+        let (name, found) = collectSnapshots(of: a, mapping: mapping, limit: limit, maxNodes: maxNodes)
+        return (name, found.map { ($0.0, $0.1) })
+    }
+
+    /// The walk behind `elements` and the element table (`ElementReader`):
+    /// batch-reads AX attributes once per node, enforces an 80 ms per-call IPC
+    /// timeout and a 150 ms wall-clock deadline, and includes elements partially
+    /// intersecting the viewport.
+    static func collectSnapshots(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int)
+        -> (String?, [(AXNode, AXElementInfo, ElementSnapshot?)])
+    {
         guard let a, let m = mapping else { return (nil, []) }
-        let root = AXNode.application(pid: a.processIdentifier)
-        var out: [(AXNode, AXElementInfo)] = []
+        let pid = a.processIdentifier
+        let root = AXNode.application(pid: pid)
+        root.setTimeout(0.08)
+        let deadline = CFAbsoluteTimeGetCurrent() + 0.15
+        let viewport = CGRect(x: m.display.x, y: m.display.y, width: m.display.widthPt, height: m.display.heightPt)
+        var out: [(AXNode, AXElementInfo, ElementSnapshot?)] = []
         let windows = root.allWindows
         // Open menus, popovers, sheets and dialogs are walked first, so the
         // node and element caps never cut them for controls behind them.
@@ -71,32 +105,57 @@ public enum AXSearch {
         // have had walked from its window: the gate reads it.
         stack += transient.reversed().map { ($0.node, "", ElementContext.inheritedDialogText($0.node), $0.layer, true) }
         var seen = 0
-        while let (n, ancestor, dialog, inherited, isRoot) = stack.popLast(), seen < maxNodes, out.count < limit {
+        while let (n, ancestor, dialog, inherited, isRoot) = stack.popLast(),
+              seen < maxNodes, out.count < limit, CFAbsoluteTimeGetCurrent() < deadline
+        {
             seen += 1
             // An open container is walked once, from its own entry: not again
             // from its window, nor from a dialog window it sits in (a popover
             // or sheet inside a dialog).
             if !isRoot, transient.contains(where: { CFEqual($0.node.element, n.element) }) { continue }
-            let role = n.role, subrole = n.subrole
+            n.setTimeout(0.08)
+            let base = n.attrs(baseAttrs)
+            let role = AXNode.stringValue(base[kAXRoleAttribute]) ?? ""
+            let subrole = AXNode.stringValue(base[kAXSubroleAttribute]) ?? ""
             if isSecure(role: role, subrole: subrole) { continue }  // and nothing under it
             let layer = ElementContext.layer(role: role, subrole: subrole) ?? inherited
-            let title = n.title, label = n.label
-            if roles.contains(role), let f = n.frame, f.width > 1, f.height > 1,
-               let p0 = m.toShot(f.minX, f.minY), let p1 = m.toShot(min(f.maxX, m.display.x + m.display.widthPt - 0.5),
-                                                                     min(f.maxY, m.display.y + m.display.heightPt - 0.5))
+            let title = AXNode.stringValue(base[kAXTitleAttribute]) ?? ""
+            let label = AXNode.stringValue(base[kAXDescriptionAttribute]) ?? ""
+            if roles.contains(role),
+               let f = AXNode.rectValue(pos: base[kAXPositionAttribute], size: base[kAXSizeAttribute]),
+               f.width > 1, f.height > 1, f.intersects(viewport)
             {
-                let id = n.identifier
-                let placeholder = n.string("AXPlaceholderValue") ?? ""
-                let help = String((n.string(kAXHelpAttribute) ?? "").prefix(ElementContext.nameLimit))
-                let value = String((n.value ?? "").prefix(120))
-                let named = !(title.isEmpty && label.isEmpty && id.isEmpty && placeholder.isEmpty && value.isEmpty)
-                if named || ElementContext.listsUnnamed(pressable: AXNode.pressRoles.contains(role), help: help, ancestor: ancestor) {
-                    let unnamed = title.isEmpty && label.isEmpty && placeholder.isEmpty && help.isEmpty && id.isEmpty
-                    out.append((n, AXElementInfo(role: reportedRole(role: role, subrole: subrole), title: title.nilIfEmpty, label: label.nilIfEmpty, placeholder: placeholder.nilIfEmpty,
-                                                 id: id.nilIfEmpty, value: value.nilIfEmpty,
+                let clipped = f.intersection(viewport)
+                if !clipped.isNull, clipped.width > 1, clipped.height > 1,
+                   let p0 = m.toShot(clipped.minX, clipped.minY),
+                   let p1 = m.toShot(min(clipped.maxX, viewport.maxX - 0.5),
+                                     min(clipped.maxY, viewport.maxY - 0.5))
+                {
+                    let detail = n.attrs(detailAttrs)
+                    let id = AXNode.stringValue(detail[kAXIdentifierAttribute]) ?? ""
+                    let placeholder = AXNode.stringValue(detail["AXPlaceholderValue"]) ?? ""
+                    let help = String((AXNode.stringValue(detail[kAXHelpAttribute]) ?? "").prefix(ElementContext.nameLimit))
+                    let value = String((AXNode.stringValue(detail[kAXValueAttribute]) ?? "").prefix(120))
+                    let enabled = (detail[kAXEnabledAttribute] as? Bool) ?? true
+                    let named = !(title.isEmpty && label.isEmpty && id.isEmpty && placeholder.isEmpty && value.isEmpty)
+                    if named || ElementContext.listsUnnamed(pressable: AXNode.pressRoles.contains(role), help: help, ancestor: ancestor) {
+                        let unnamed = title.isEmpty && label.isEmpty && placeholder.isEmpty && help.isEmpty && id.isEmpty
+                        let info = AXElementInfo(role: reportedRole(role: role, subrole: subrole),
+                                                 title: title.nilIfEmpty, label: label.nilIfEmpty,
+                                                 placeholder: placeholder.nilIfEmpty, id: id.nilIfEmpty,
+                                                 value: value.nilIfEmpty,
                                                  x: p0.x, y: p0.y, w: max(1, p1.x - p0.x), h: max(1, p1.y - p0.y),
                                                  help: help.nilIfEmpty, ancestor: unnamed ? ancestor.nilIfEmpty : nil,
-                                                 dialog: dialog.nilIfEmpty, layer: layer)))
+                                                 dialog: dialog.nilIfEmpty, layer: layer)
+                        let snap = role.isEmpty ? nil : ElementSnapshot(
+                            role: role,
+                            name: [title, label, placeholder, id].joined(separator: "\u{1F}"),
+                            frame: [Double(f.minX), Double(f.minY), Double(f.width), Double(f.height)],
+                            enabled: enabled,
+                            pid: pid
+                        )
+                        out.append((n, info, snap))
+                    }
                 }
             }
             // Text fields and buttons rarely hold more actionable children.
@@ -104,7 +163,8 @@ public enum AXSearch {
                 let own = title.isEmpty ? label : title
                 let childAncestor = ElementContext.ancestor(role: role, ownName: own, inherited: ancestor)
                 let childDialog = ElementContext.isDialog(role: role, subrole: subrole, title: own) ? dialogText(n, title: own) : dialog
-                stack.append(contentsOf: n.children.reversed().map { ($0, childAncestor, childDialog, layer, false) })
+                let children = (base[kAXChildrenAttribute] as? [AXUIElement])?.map(AXNode.init) ?? []
+                stack.append(contentsOf: children.reversed().map { ($0, childAncestor, childDialog, layer, false) })
             }
         }
         return (a.localizedName, out)
@@ -199,15 +259,60 @@ extension String {
 /// Plays the live agent's voice (PCM16 24 kHz mono chunks) as it streams in.
 public final class VoicePlayer {
     private let playbackLock = NSLock()
+    private let audioQueue = DispatchQueue(label: "ai.freefall.voice.player", qos: .userInteractive)
     private var pending = 0
+    private var generation: UInt64 = 0
+    private var configObserver: NSObjectProtocol?
     public var hasPendingAudio: Bool { playbackLock.withLock { pending > 0 } }
     let engine = AVAudioEngine()
     let node = AVAudioPlayerNode()
     let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
+    // Touched only on `audioQueue` so AVAudioEngine / AVAudioPlayerNode calls never hold `playbackLock`.
     var started = false
     public var onLevel: ((Double) -> Void)?
 
-    public init() {}
+    public init() {
+        configObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: engine,
+            queue: nil
+        ) { [weak self] _ in
+            self?.handleConfigurationChange()
+        }
+    }
+
+    deinit {
+        if let configObserver {
+            NotificationCenter.default.removeObserver(configObserver)
+        }
+    }
+
+    func handleConfigurationChange() {
+        bumpGeneration()
+        audioQueue.async { [weak self] in
+            self?.resetOnQueue()
+        }
+    }
+
+    @discardableResult
+    private func bumpGeneration() -> UInt64 {
+        playbackLock.withLock {
+            generation &+= 1
+            pending = 0
+            return generation
+        }
+    }
+
+    private func resetOnQueue() {
+        if started {
+            node.stop()
+            engine.stop()
+            if engine.attachedNodes.contains(node) {
+                engine.detach(node)
+            }
+            started = false
+        }
+    }
 
     public func play(_ pcm: Data) {
         let n = pcm.count / 2
@@ -218,31 +323,55 @@ public final class VoicePlayer {
         let dst = buf.floatChannelData![0]
         for i in 0..<n { dst[i] = Float(Int16(littleEndian: samples[i])) / 32768 }
         onLevel?(AudioLevel.level(samples))
-        if !started {
-            engine.attach(node)
-            engine.connect(node, to: engine.mainMixerNode, format: format)
-            do { try engine.start() } catch { return }
-            node.play()
-            started = true
+        let scheduledGeneration = playbackLock.withLock { () -> UInt64 in
+            pending += 1
+            return generation
         }
-        playbackLock.withLock { pending += 1 }
-        node.scheduleBuffer(buf, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+        audioQueue.async { [weak self] in
             guard let self else { return }
-            self.playbackLock.withLock { self.pending -= 1 }
+            let stillCurrent = self.playbackLock.withLock { self.generation == scheduledGeneration }
+            guard stillCurrent else { return }
+            if !self.started {
+                if !self.engine.attachedNodes.contains(self.node) {
+                    self.engine.attach(self.node)
+                }
+                self.engine.connect(self.node, to: self.engine.mainMixerNode, format: self.format)
+                do {
+                    try self.engine.start()
+                } catch {
+                    self.playbackLock.withLock {
+                        if self.generation == scheduledGeneration { self.pending = max(0, self.pending - 1) }
+                    }
+                    return
+                }
+                self.node.play()
+                self.started = true
+            }
+            self.node.scheduleBuffer(buf, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+                guard let self else { return }
+                self.playbackLock.withLock {
+                    if self.generation == scheduledGeneration {
+                        self.pending = max(0, self.pending - 1)
+                    }
+                }
+            }
         }
     }
 
     /// Barge-in: drop whatever is still queued.
     public func flush() {
-        guard started else { return }
-        node.stop()
-        node.play()
+        bumpGeneration()
+        audioQueue.async { [weak self] in
+            guard let self, self.started else { return }
+            self.node.stop()
+            self.node.play()
+        }
     }
 
     public func stop() {
-        guard started else { return }
-        node.stop()
-        engine.stop()
-        started = false
+        bumpGeneration()
+        audioQueue.async { [weak self] in
+            self?.resetOnQueue()
+        }
     }
 }

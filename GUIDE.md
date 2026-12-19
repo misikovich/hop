@@ -2,35 +2,39 @@
 
 ## Build this fork on macOS
 
-Use an Apple silicon Mac with macOS 14 or later, the Command Line Tools and Python 3.11+ or [uv](https://docs.astral.sh/uv/). From the root of this checkout, run
+Use an Apple silicon Mac with macOS 14 or later, the Command Line Tools (`xcode-select --install`), and Python 3.12–3.13 or [uv](https://docs.astral.sh/uv/) (Python 3.11+ runs the brain, while 3.12–3.13 automatically includes on-device `local-stt` speech wheels). From the root of this checkout, run:
 
 ```bash
 make app-wake
-open app/build/Freefall.app
+make open
 ```
 
-Use `make app` to build without the wake detector. See [Voice activation](#voice-activation-on-mac) for microphone behavior and [What leaves your computer](#what-leaves-your-computer) for provider access.
+Use `make app-wake-debug` for a faster debug build with wake word, `make app` to build without the wake detector, or `make app-adhoc` for an ad-hoc signature. `make app`, `make app-wake`, and `make app-wake-debug` sign with a stable local identity so macOS keeps your permissions across rebuilds. See [Fork features](#fork-features), [Voice activation](#voice-activation-on-mac) for microphone behavior, and [What leaves your computer](#what-leaves-your-computer) for provider access.
 
-### OpenRouter preferences
+## Fork features
 
-To prioritize time to first token, add this setting at the top of `~/.config/freefall/config.toml` and restart Freefall. Faster routes may cost more.
+Changes in this fork beyond upstream Freefall:
+
+- **Expressive Hop companion.** The floating companion renders as Hop across all seven states (Idle, Listening, Thinking, Working, Paused, Error, Done), paired with a reactive Hop button in the menu bar popover.
+- **Zero-clip on-device wake word, AirPods HFP protection & earcons.** A rolling 800 ms buffer preserves the start of your request after the wake phrase. During always-on listening with the default microphone selected, Freefall prefers the built-in mic over Bluetooth inputs so AirPods stay out of mono HFP mode, retries after audio route changes (up to three times with 0.8 s backoff), and plays subtle synthesized earcons on wake, submit, and error (toggleable in **Settings > Voice**).
+- **Spoken transcript bubbles.** Finalized speech transcripts appear in the bubble next to Hop right before planning (with post-release interim updates when using `openai:gpt-live-transcribe`), visually distinguishing in-progress text from the finalized request.
+- **Browser-targeted link opening & duplicate-tab guard.** `open` recognizes `localhost:PORT` and `127.0.0.1:PORT` as `http://` links, keeps common code/config extensions (such as `.py`, `.json`, `.swift`) as local names instead of bare domains, and resolves canonical/symlinked bundle paths (including Safari under `/System/Cryptexes`). Opening a browser right before a link targets that browser cleanly, and URL normalization (scheme, host, default port, and `www.`) guards against duplicate tabs alongside safer text insertion that avoids duplicate paste/key copies.
+- **Saved Routines & semantic routing.** Session routines (up to 32 named entries) can match natural phrasing through the configured decider (`routine_router`) and replay through the normal safety gate. Instant-command routing (`instant_router`) filters browser- and click-specific choices to match the current app and pointer state and evaluates confidence against the chosen action.
+- **Batched Accessibility & Background mode fixes.** Accessibility reads batch multiple attributes in one IPC call (`AXUIElementCopyMultipleAttributeValues`) with tight traversal timeouts. Background mode checks floating/popover/sheet/menu window layers, takes non-blocking target PID snapshots, verifies `ax-focus`, tolerates trailing newlines on AX text replacement, and falls back to `pid`-targeted `Cmd+A` when Electron, Slack, or Chromium omnibox fields reject `AXSelectedTextRange` writes.
+- **OpenRouter low-latency & cached reasoning routing.** To prioritize time to first token, add `openrouter_prefer_latency = true` at the top of `~/.config/freefall/config.toml` and restart Freefall (faster routes may cost more). When `openrouter_provider` is unset, Freefall sends `sort: "latency"`; an explicit `openrouter_provider` order list takes precedence over sorting, and `[openrouter_model_routes]` lets you override individual models. Models whose OpenRouter endpoint explicitly returns HTTP 400 `Reasoning is mandatory` are cached for the session so follow-up requests skip the cold retry.
 
 ```toml
 openrouter_prefer_latency = true
-```
 
-An explicit `openrouter_provider` list takes precedence over latency sorting. To use account routing for one model while retaining other provider pins, add a model-specific entry.
-
-```toml
 [openrouter_model_routes]
 "deepseek/deepseek-v4.1-flash-1214" = []
 ```
 
-## Install
+## Upstream releases (without Hop)
 
-The release downloads, installer and upstream clone commands below are for [the original Freefall project](https://github.com/walidboulanouar/freefall). Use the [source build above](#build-this-fork-on-macos) for Hop and the other changes in this fork.
+> **Fork note:** The release DMG, one-line `curl` installer, upstream `git clone`, and AI-agent commands below install **upstream [`walidboulanouar/freefall`](https://github.com/walidboulanouar/freefall)**, which does **not** include Hop or the other features in this fork. To use this fork, follow [Build this fork on macOS](#build-this-fork-on-macos) above.
 
-Version 0.3.0 (17 Dec 2026) ships for Mac, Windows and Linux. Mac: macOS 14 or later on Apple silicon; Intel Macs are not supported ([see below](#intel-mac)). Windows and Linux are in preview: a Windows MSI (not signed yet) and a Linux AppImage are on the [releases page](https://github.com/walidboulanouar/freefall/releases/latest).
+Version 0.3.0 (17 Dec 2026) ships upstream for Mac, Windows and Linux. Mac: macOS 14 or later on Apple silicon; Intel Macs are not supported ([see below](#intel-mac)). Windows and Linux are in preview: a Windows MSI (not signed yet) and a Linux AppImage are on the [upstream releases page](https://github.com/walidboulanouar/freefall/releases/latest).
 
 <p>
   <a href="https://github.com/walidboulanouar/freefall/releases/latest/download/Freefall-macOS.dmg"><img src="https://img.shields.io/badge/Download-Freefall%20for%20macOS-black?style=for-the-badge&logo=apple" alt="Download Freefall for macOS (DMG)"></a>
@@ -61,9 +65,11 @@ Once is enough. The one-line installer skips this step: it checks the download a
 
 The app starts its own brain. Before you pick anything, **See it work first** on the first page runs "scroll down" as a dry run: no model, no key, no permission; nothing is captured and nothing leaves your Mac. Onboarding then asks for three permissions, lets you pick a model and paste its key (saved in your login Keychain), tells you plainly what it will send and to whom (see [What leaves your computer](#what-leaves-your-computer)), then runs a **dry run**: Freefall plans steps on your real screen and shows where it would act, and clicks nothing. No key yet? Pick **Demo**, a scripted model that needs no key and no network.
 
-### Install with an AI agent
+### Install upstream with an AI agent
 
-You can ask an AI coding agent to install Freefall. The agent can download and build it; only you can grant macOS permissions, and they must go to **Freefall**, not to the agent's terminal or editor. A permission granted to Terminal, iTerm, Ghostty, Cursor or VS Code does nothing for Freefall.app.
+> **Upstream only:** These commands install `walidboulanouar/freefall` (without Hop). For this fork, ask the agent to run `make app-wake` inside this checkout instead.
+
+You can ask an AI coding agent to install upstream Freefall. The agent can download and build it; only you can grant macOS permissions, and they must go to **Freefall**, not to the agent's terminal or editor. A permission granted to Terminal, iTerm, Ghostty, Cursor or VS Code does nothing for Freefall.app.
 
 Steps for the agent:
 
@@ -211,11 +217,11 @@ make app-wake
 open app/build/Freefall.app
 ```
 
-1. Turn on **Voice activation** in the menu bar popover and allow microphone access. The waveform icon means Freefall is listening locally. Voice activation is off by default. You can change the phrase in **Settings > Voice** while activation is off.
+1. Turn on **Voice activation** in the menu bar popover and allow microphone access. A small accent dot on the Freefall menu bar icon means Freefall is listening locally. Voice activation is off by default. You can change the phrase in **Settings > Voice** while activation is off.
 2. Say **“Hop, open Safari”** and pause. Hop stays below the built-in camera throughout the request, even with the menu closed. A separate marker shows action targets. On an external display setup with the laptop closed, Hop appears at the top center of the main display. About 640 ms of silence ends the request. Saying “Hop” alone times out after about three seconds. A request still going at 30 seconds is cancelled.
 3. To change the phrase, turn detection off, enter one to four English words, then turn it back on. A longer phrase such as **“Hey Hop”** can reduce accidental activations. Anyone nearby or audio playing on the Mac can trigger it. The phrase does not identify the speaker.
 
-While Freefall is running and connected, the detector keeps the microphone open, so macOS shows its microphone indicator. Quiet audio skips model inference, but keeping the microphone open still uses power. Detection runs on the Mac. A rolling 400 ms audio buffer helps keep the first word of your request and can include the end of the wake phrase. Once speech follows a match, Freefall sends the request through the same speech-to-text service as push to talk. Choose a local speech model in **Settings > Voice** to keep request audio on this Mac. Your usual screen and text sharing settings still apply.
+While Freefall is running and connected, the detector keeps the microphone open, so macOS shows its microphone indicator. Quiet audio skips model inference, but keeping the microphone open still uses power. When no specific microphone is pinned, always-on detection prefers the built-in mic over Bluetooth so AirPods are not forced into mono HFP mode, and it retries automatically after audio route changes. Subtle synthesized earcons confirm wake, submit, and error cues and can be turned off in **Settings > Voice**. Detection runs on the Mac. A rolling 800 ms audio buffer helps keep the first word of your request and can include the end of the wake phrase. Once speech follows a match, Freefall sends the request through the same speech-to-text service as push to talk. Choose a local speech model in **Settings > Voice** to keep request audio on this Mac. Your usual screen and text sharing settings still apply.
 
 Push to talk and Live take over the microphone while in use. Locking the Mac or putting it to sleep pauses detection. After pressing Stop, use the talk shortcut to resume. You can turn detection off from the menu bar. To start Freefall when you sign in, enable **Open Freefall at login** in Settings.
 
@@ -261,18 +267,25 @@ Live mode is a preview. Results with real models are still being measured, and t
 ## The macOS app
 
 <p align="center">
-  <img src="assets/hop-working.png" width="250" alt="Hop showing a background search in Mail">
-  <img src="assets/task-history.png" width="546" alt="Task history showing each step of a sample search">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/hop-working-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/hop-working-light.png">
+    <img src="assets/hop-working-light.png" width="230" alt="Hop working in the background on Find my train tickets in Mail">
+  </picture>
+  <img src="assets/task-history.png" width="560" alt="Task history showing the steps and six-clock timings for Find my train tickets in Mail">
 </p>
 
 Freefall for Mac is a menu-bar app in `app/` (Swift, macOS 14 or later). It captures the screen, streams it with your voice to the Freefall brain, and runs the brain's commands. Build it with the Command Line Tools; Xcode is not needed.
 
 ```bash
-make app                             # .venv brain + app/build/Freefall.app, ad-hoc signed
-make app-debug                       # same with a faster debug build
+make app-wake                        # .venv brain + Freefall.app with wake word, stable signed
+make app-wake-debug                  # same with a faster debug build
+make app                             # without wake word, stable signed
+make app-debug                       # without wake word, faster debug build
+make app-adhoc                       # ad-hoc signed (drops permissions on each rebuild)
 ```
 
-Every ad-hoc build has a new signature, and macOS ties Screen Recording, Accessibility, Input Monitoring and Microphone to it, so after a rebuild those permissions quietly stop working (System Settings still shows them on, for the old build). If you rebuild often, use `make app-stable`: it creates a self-signed signing identity in its own keychain on the first run (`app/scripts/local-identity.sh`) and signs every later build with it, so the permissions you grant once are kept. The identity stays on your Mac and is not a Developer ID. Switching an existing install from ad-hoc to `make app-stable` needs one last round of granting.
+`make app`, `make app-wake`, and their debug variants sign with a stable identity by default (`make app-stable` is an alias for `make app`): on first run, `app/scripts/local-identity.sh` creates a self-signed identity in its own keychain (or reuses your single Apple Development identity if you already have one without a local keychain) and signs every later build with it, so the Screen Recording, Accessibility, Input Monitoring and Microphone permissions you grant once survive rebuilds. The identity stays on your Mac and is not a Developer ID. By contrast, `make app-adhoc` creates a new ad-hoc signature on every build, so macOS quietly stops honoring old permissions until you grant them again. Switching an existing install from ad-hoc to a stable build needs one last round of granting.
 
 When nothing answers at the brain URL (`ws://127.0.0.1:8765/v1/session` by default), the app starts the brain from this folder's `.venv` (or with `uv run`) using the model you picked, and stops it when you quit. The key you paste in onboarding or Settings is stored in your login Keychain and handed only to that brain process, as its environment: never over the network, never to files or logs. Saving a key or picking another model restarts that brain, so a pasted key works right away. If something is missing, the popover says what to run. The brain's log is `~/Library/Logs/Freefall/brain.log`.
 
@@ -309,10 +322,6 @@ If screen capture cannot start, the overlay says why. Check Screen Recording for
 
 **Four modes.** Pick one in the popover.
 
-<p align="center">
-  <img src="assets/freefall-feature-modes.png" alt="Three modes. Dry-run shows what it would do and clicks nothing. Background works inside the target app and your pointer never moves. Drive uses your real mouse and keyboard, and you move to take over. Esc twice stops everything.">
-</p>
-
 | Mode | What it does | Your pointer | When you touch the mouse or keyboard |
 |---|---|---|---|
 | Dry-run | Plans the input and shows the companion at the target. Posts nothing. | untouched | the current command stops |
@@ -331,7 +340,7 @@ In every mode, **Esc twice** within one second stops everything. Actions that ne
 The companion shows what Freefall is doing at a glance:
 
 <p align="center">
-  <img src="assets/freefall-app-states-dark.png" alt="The Freefall companion in seven states: Idle follows your cursor, Listening shows rings that follow your voice, Thinking shimmers, Working flies and leaves a trail, Paused is amber and still, Error shakes once with a plain message, Done has landed and verified.">
+  <img src="assets/freefall-app-states-dark.png" alt="Hop, the Freefall cloud companion, in seven states: Idle waits offscreen, Listening moves with your voice, Thinking floats and blinks, Working flies and leaves a trail, Paused waits for you, Error shakes once with plain words, Done has landed and verified.">
 </p>
 
 In Background mode, Freefall checks that Cmd+A selected the entire text field before replacing its contents.
@@ -485,7 +494,7 @@ circle X Y R        arrow X1 Y1 X2 Y2   highlight X Y W H    clear   (ink on the
 | click, double click, right click | at the pointer when you release the talk shortcut (⌃Space by default) |
 | type hello, type "see you at 5, ok" | `type "..."` (quote text that reads like a task) |
 | open Safari, open the Downloads folder | `open "..."`: Background opens without taking focus, Drive brings it forward, Dry-run only checks the name |
-| open example.com, open github.com/trending | The Mac app adds `https://` to a bare domain with a real top-level domain and opens it in the default browser. One spoken full stop is dropped ("Open Amazon.com."); an app name such as "Open Notes." still opens the app. Private mode requires the shared browser. |
+| open example.com, open github.com/trending, open localhost:3000 | The Mac app adds `https://` to a bare domain with a real top-level domain (and `http://` to `localhost:PORT` or `127.0.0.1:PORT`). When you open a browser right before a link, the link opens in that targeted browser rather than always falling back to the default browser; symlinked browser bundles (including Safari under `/System/Cryptexes`) are resolved accurately, and URL normalization prevents duplicate tabs. One spoken full stop is dropped ("Open Amazon.com."); an app name or local filename such as "Open Notes." or "budget.py" stays a local name. Private mode requires the shared browser. |
 | open mailto:hello@example.com?subject=Hello%20there | Start a draft in the default mail app. Only `subject` and `body` are supported. Private mode refuses mail drafts. |
 | again, a little more | repeats the last scroll (or half of it) within 15 seconds |
 

@@ -185,6 +185,7 @@ public final class ClientSession {
     var lastRanCmd: String?  // cmd_id of the last command this client finished
     var seenCmds = SeenCommands()  // each cmd_id runs once per session
     var readingFocus = false
+    var pendingFocusRefresh = false
     var stateTimer: Timer?
     /// The brain answered session.created and, for the brain the app
     /// started, proved it holds the owner token. Until then nothing leaves
@@ -249,10 +250,14 @@ public final class ClientSession {
     /// Silence now (talk shortcut, Esc). Queued lines are dropped too.
     public func stopSpeaking() { speaker?.stop() }
 
-    /// One Esc: stop talking and wipe the drawings (the brain hears it).
+    /// One Esc: cancel any open confirmation, stop talking and wipe the drawings.
     /// Esc twice still stops everything.
     func escapePressed() {
+        if overlay?.model.confirm != nil {
+            overlay?.model.answerConfirm(false)
+        }
         stopSpeaking()
+        if overlay?.model.bubble?.style == .say { overlay?.model.bubble = nil }
         overlay?.model.clearInk()
         overlay?.drawing.store.clear(byUser: true)
     }
@@ -630,8 +635,17 @@ public final class ClientSession {
         private let lock = NSLock()
         private var pcm = Data()
         private var keeping = false
+        private var turnID: UInt64 = 0
+        private var activeTurnID: UInt64 = 0
 
-        func begin(keeping on: Bool) { lock.withLock { pcm = Data(); keeping = on } }
+        func begin(keeping on: Bool) {
+            lock.withLock {
+                turnID &+= 1
+                activeTurnID = turnID
+                pcm = Data()
+                keeping = on
+            }
+        }
         func end() { lock.withLock { keeping = false } }
         func keep(_ chunk: Data) {
             lock.withLock {
@@ -639,7 +653,14 @@ public final class ClientSession {
             }
         }
         /// The recording, emptied: used once.
-        func take() -> Data { lock.withLock { defer { pcm = Data() }; return pcm } }
+        func take() -> Data { takeWithTurn().0 }
+        func takeWithTurn() -> (Data, UInt64) {
+            lock.withLock {
+                defer { pcm = Data() }
+                return (pcm, activeTurnID)
+            }
+        }
+        func isCurrentTurn(_ id: UInt64) -> Bool { lock.withLock { id == turnID } }
         var copy: Data { lock.withLock { pcm } }
     }
 
@@ -652,7 +673,7 @@ public final class ClientSession {
     /// Apple's on-device speech tries the copy kept on this Mac. The text goes
     /// to the brain like a typed request; when nothing on this Mac can
     /// transcribe it, the brain's message (which says what to set up) shows.
-    func transcribeOnDevice(_ pcm: Data, after e: ErrorEvent) async {
+    func transcribeOnDevice(_ pcm: Data, turnID: UInt64, after e: ErrorEvent) async {
         let recognizer = config.onDeviceSpeech
         let locale = config.speechLocale
         let choice = await SpeechFallback.choose(brainAsked: e.speech_fallback == true, recognizer: recognizer,
@@ -662,10 +683,12 @@ public final class ClientSession {
             text = try? await recognizer.transcribe(pcm, locale: locale)
         }
         let heard = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        await MainActor.run { self.finishOnDevice(heard, after: e) }
+        await MainActor.run { self.finishOnDevice(heard, after: e, turnID: turnID) }
     }
 
-    func finishOnDevice(_ text: String, after e: ErrorEvent) {
+    func finishOnDevice(_ text: String, after e: ErrorEvent, turnID: UInt64? = nil) {
+        guard !stopped && !closed else { return }
+        if let turnID, !talk.isCurrentTurn(turnID) { return }
         guard !text.isEmpty else {
             overlay?.model.showError(CompanionNotice.error(code: e.code, message: e.message).short)
             events.error(e)
@@ -673,7 +696,7 @@ public final class ClientSession {
         }
         events.log("push to talk: transcribed with Apple's on-device speech (\(e.message))")
         if saidOnDeviceNotice {
-            overlay?.model.transcript(text)
+            overlay?.model.transcript(text, final: true)
         } else {
             saidOnDeviceNotice = true
             overlay?.model.say(SpeechFallback.notice)
@@ -998,6 +1021,32 @@ public final class ClientSession {
         publishState(force: true)
     }
 
+    func refreshFocus(thenPublish: Bool = false) {
+        guard AXPermission.trusted else { return }
+        if readingFocus {
+            if thenPublish { pendingFocusRefresh = true }
+            return
+        }
+        readingFocus = true
+        let app = AXSearch.app(target: config.targetApp, bound: capturer?.bound)
+        let after = lastRanCmd
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let f = AXSearch.focus(of: app)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.lastFocus = f
+                self.lastFocusAfter = after
+                self.readingFocus = false
+                let rerun = self.pendingFocusRefresh
+                self.pendingFocusRefresh = false
+                if !self.closed {
+                    if thenPublish || rerun { self.publishState(force: true) }
+                    if rerun { self.refreshFocus(thenPublish: true) }
+                }
+            }
+        }
+    }
+
     func publishState(force: Bool = false) {
         guard mayTalk else { return }
         let front = Apps.frontmost
@@ -1013,30 +1062,19 @@ public final class ClientSession {
         // Each read carries the last command that had run when it started
         // (`after_cmd`): the brain discards a read that a later focus-moving
         // command may have made stale, however late the read arrives.
-        if AXPermission.trusted, !readingFocus {
-            readingFocus = true
-            let app = AXSearch.app(target: config.targetApp, bound: capturer?.bound)
-            let after = lastRanCmd
-            DispatchQueue.global(qos: .utility).async { [weak self] in
-                let f = AXSearch.focus(of: app)
-                DispatchQueue.main.async {
-                    self?.lastFocus = f
-                    self?.lastFocusAfter = after
-                    self?.readingFocus = false
-                }
-            }
-        }
+        refreshFocus()
         let focus = lastFocus
         var s = ClientState(held: executor.held.names, frontmostApp: frontName, pointerX: p.x.rounded(), pointerY: p.y.rounded(),
                             axFocus: focus.map { ($0.role, $0.title) }, focusContext: focus?.context,
                             focusAfterCmd: lastFocusAfter)
         // Its bundle id under the same rule, and only while keys go to it:
         // the safety gate lets Return in a text area run only in a short list
-        // of editor apps it names.
+        // of editor apps it names. Use non-blocking `currentTargetPID` so the
+        // main thread never stalls on `waitRunning()`.
         s.frontmost_bundle = Self.reportedBundle(
             Self.reportedFrontmost(name: front?.bundleIdentifier, pid: front?.processIdentifier,
                                    hasTarget: config.isPrivate, targetPID: targetPID),
-            frontPID: front?.processIdentifier, keysPID: executor.targetPID(at: nil))
+            frontPID: front?.processIdentifier, keysPID: executor.currentTargetPID)
         s.frames_held = framesHeld?.why.rawValue
         s.frames_held_since = framesHeld?.since
         // Only on change, and the pointer only coarsely, to keep traffic low.
@@ -1064,6 +1102,7 @@ public final class ClientSession {
             if let c = try? env.payload(SessionCreated.self), created(c) {
                 sessionID = c.session
                 seenCmds.reset()  // a new session numbers its commands from 1 again
+                work.async { [weak self] in self?.executor.clearBrowserChoice() }
                 events.connected(c)
             }
         case EventType.labelUpdated:
@@ -1110,7 +1149,9 @@ public final class ClientSession {
         case EventType.taskUpdated:
             if let t = try? env.payload(TaskUpdated.self) {
                 if t.state == "done", overlay?.model.state != .error { overlay?.model.set(state: .done) }
-                work.async { [weak self] in self?.executor.clearBrowserChoice() }
+                if t.state == "done" || t.state == "stopped" {
+                    work.async { [weak self] in self?.executor.clearBrowserChoice() }
+                }
                 events.task(t)
             }
         case EventType.axQuery:
@@ -1125,7 +1166,11 @@ public final class ClientSession {
             }
         case EventType.liveTranscript:
             if let t = try? env.payload(LiveTranscript.self) {
-                if t.role == "user" { overlay?.model.transcript(t.text) } else { overlay?.model.say(t.text) }
+                if t.role == "user" {
+                    overlay?.model.transcript(t.text, final: t.final ?? false)
+                } else {
+                    overlay?.model.say(t.text)
+                }
                 events.liveTranscript(t)
             }
         case EventType.liveActivity:
@@ -1139,9 +1184,9 @@ public final class ClientSession {
         case EventType.error:
             if let e = try? env.payload(ErrorEvent.self) {
                 if e.code == "audio", e.speech_fallback == true, config.onDeviceSpeech != nil {
-                    let pcm = talk.take()
+                    let (pcm, turnID) = talk.takeWithTurn()
                     if !pcm.isEmpty {
-                        Task { await self.transcribeOnDevice(pcm, after: e) }
+                        Task { await self.transcribeOnDevice(pcm, turnID: turnID, after: e) }
                         return
                     }
                 }
@@ -1203,6 +1248,19 @@ public final class ClientSession {
         o.model.draw(.init(shape: i.shape, rect: CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y), color: color,
                            until: BuddyModel.now + Double(i.ttl_ms ?? 1200) / 1000, text: i.params["text"]?.string,
                            clip: inkClip(m)))
+    }
+
+    static func plainReply(_ text: String) -> String {
+        AnswerBlock.parse(text).compactMap { block -> String? in
+            switch block {
+            case .heading(_, let t), .paragraph(let t), .bullet(let t), .code(let t): return t
+            case .numbered(let n, let t): return "\(n). \(t)"
+            case .rule: return nil
+            }
+        }
+        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        .filter { !$0.isEmpty }
+        .joined(separator: "\n")
     }
 
     /// A `say` line: the bubble, and the voice unless Live is talking itself.
@@ -1357,6 +1415,14 @@ public final class ClientSession {
                     done(ExecOutcome(ok: false, error: "draw_limit", via: "none"))
                     return
                 }
+                if free {
+                    let plain = Self.plainReply(spec.text ?? "")
+                    if !plain.isEmpty {
+                        o.model.say(plain)
+                    } else if o.model.bubble?.style == .transcript {
+                        o.model.bubble = nil
+                    }
+                }
                 if let w = win { o.drawing.anchor(window: w.id, origin: w.origin) }
                 self.events.guide(GuideMark(kind: spec.shape.rawValue,
                                             point: spec.shape == .arrow || spec.shape == .line ? place.points.last : place.anchor,
@@ -1500,6 +1566,9 @@ public final class ClientSession {
         busy = !queue.isEmpty
         lastRanCmd = cmd.cmd_id
         send(EventType.commandResults, CommandResults(results: [commandResult(cmd, out)]))
+        if !closed && !stopped {
+            refreshFocus(thenPublish: true)
+        }
         // The local note may name another app: log and show it, never send it.
         // While the model may see Freefall the pill can land in a frame, so
         // it then shows the error without the name.
@@ -1561,17 +1630,33 @@ public final class ClientSession {
     }
 
     /// Release held keys and buttons if the process dies with them down.
+    /// Uses `DispatchSource.makeSignalSource` so `releaseAll()` runs safely off
+    /// the POSIX async-signal stack.
     func installCrashRelease() {
         ClientSession.current = self
-        atexit { ClientSession.current?.executor.releaseAll() }
-        for sig in [SIGINT, SIGTERM, SIGHUP] {
-            signal(sig) { s in
-                ClientSession.current?.executor.releaseAll()
-                signal(s, SIG_DFL)
-                raise(s)
+        ClientSession.signalLock.withLock {
+            if !ClientSession.atexitInstalled {
+                ClientSession.atexitInstalled = true
+                atexit { ClientSession.current?.executor.releaseAll() }
+            }
+            guard ClientSession.signalSources.isEmpty else { return }
+            let q = DispatchQueue.global(qos: .userInitiated)
+            for sig in [SIGINT, SIGTERM, SIGHUP] {
+                signal(sig, SIG_IGN)
+                let source = DispatchSource.makeSignalSource(signal: sig, queue: q)
+                source.setEventHandler {
+                    ClientSession.current?.executor.releaseAll()
+                    signal(sig, SIG_DFL)
+                    raise(sig)
+                }
+                source.resume()
+                ClientSession.signalSources.append(source)
             }
         }
     }
 
+    private static let signalLock = NSLock()
+    nonisolated(unsafe) private static var signalSources: [DispatchSourceSignal] = []
+    nonisolated(unsafe) private static var atexitInstalled = false
     nonisolated(unsafe) static weak var current: ClientSession?
 }

@@ -97,6 +97,7 @@ def _config_from_args(args) -> Config:
         "stt_language": getattr(args, "stt_language", None),
         "runs_dir": getattr(args, "runs_dir", None),
         "pointer": getattr(args, "pointer", None),
+        "reasoning_effort": ("" if (raw_effort := getattr(args, "reasoning_effort", None)) == "off" else raw_effort),
     }
     extra = {"app_provider": args.app_provider} if getattr(args, "app_provider", None) else {}
     cfg = load_config(getattr(args, "config", None), overrides, **extra)
@@ -1456,6 +1457,8 @@ STT_LANGUAGE_HELP = (
     "spoken language as an ISO 639-1 code (es, fr, de, pt-BR, ar, hi, zh, ja, ko, ru ...) "
     "or auto (default): sent to speech-to-text and named in the planner prompt"
 )
+REASONING_EFFORT_CHOICES = ("off", "low", "medium", "high", "none")
+REASONING_EFFORT_HELP = "reasoning effort for supported models: off (default, lowest latency), low, medium, high"
 
 
 class _ExactArgs(argparse.ArgumentParser):
@@ -1510,6 +1513,7 @@ def build_parser() -> argparse.ArgumentParser:
         "whisper-local to keep the audio on this Mac (setup: the README section Voice that stays on your Mac)",
     )
     r.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
+    r.add_argument("--reasoning-effort", choices=REASONING_EFFORT_CHOICES, help=REASONING_EFFORT_HELP)
     mode = r.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", default=True, help="print commands, inject nothing (default)")
     mode.add_argument("--live", action="store_true", help="inject real input")
@@ -1584,6 +1588,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="the app's model choice: used unless the config file or the environment sets provider",
     )
     serve.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
+    serve.add_argument("--reasoning-effort", choices=REASONING_EFFORT_CHOICES, help=REASONING_EFFORT_HELP)
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")
     serve.add_argument("--pointer", help="pointer lane for `point` lines: dexter or dexter:ws://host:port/ws")
     serve.add_argument(
@@ -1790,6 +1795,8 @@ def serve_notes(cfg: Config) -> list[str]:
             notes.append(f"speech-to-text {cfg.stt} is refused: {exc}")
     if cfg.stt_language:
         notes.append(f"spoken language: {language_name(cfg.stt_language)} ({cfg.stt_language})")
+    if cfg.reasoning_effort:
+        notes.append(f"reasoning effort: {cfg.reasoning_effort}")
     return notes
 
 

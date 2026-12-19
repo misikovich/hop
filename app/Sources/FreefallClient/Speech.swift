@@ -135,6 +135,8 @@ public final class OpenAISpeech: SpeechEngine {
     public var onError: ((String) -> Void)?
 
     private let lock = NSLock()
+    // Serializes VoicePlayer play()/flush() calls (lock order: sinkLock -> lock).
+    private let sinkLock = NSLock()
     private var queue: [String] = []
     private var worker: Task<Void, Never>?
     private var generation = 0
@@ -180,7 +182,7 @@ public final class OpenAISpeech: SpeechEngine {
         worker?.cancel()
         worker = nil
         lock.unlock()
-        sink.flush()
+        sinkLock.withLock { sink.flush() }
         fallback?.stop()
     }
 
@@ -211,14 +213,29 @@ public final class OpenAISpeech: SpeechEngine {
                     guard current(gen) else { return }
                     pending.append(bytes)
                     while pending.count >= Self.chunkBytes {
-                        sink.play(pending.prefix(Self.chunkBytes))
+                        let chunk = pending.prefix(Self.chunkBytes)
                         pending.removeFirst(Self.chunkBytes)
+                        let emitted = sinkLock.withLock { () -> Bool in
+                            guard current(gen) else { return false }
+                            sink.play(chunk)
+                            return true
+                        }
+                        guard emitted else { return }
                         played = true
                     }
                 }
                 guard current(gen) else { return }
                 let even = pending.count - pending.count % 2
-                if even > 0 { sink.play(pending.prefix(even)); played = true }
+                if even > 0 {
+                    let tail = pending.prefix(even)
+                    let emitted = sinkLock.withLock { () -> Bool in
+                        guard current(gen) else { return false }
+                        sink.play(tail)
+                        return true
+                    }
+                    guard emitted else { return }
+                    played = true
+                }
             } catch {
                 guard current(gen) else { return }
                 onError?("cloud voice failed: \(Self.describe(error)); using the on-device voice")

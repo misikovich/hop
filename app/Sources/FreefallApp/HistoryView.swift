@@ -2,11 +2,14 @@ import FreefallClient
 import SwiftUI
 
 /// History: tasks by day, each action with its six clocks
-/// (See, Send, Think, Act, App, Check). 780 x 520.
+/// (See, Send, Think, Act, App, Check). Resizable, default 800 x 540.
 struct HistoryView: View {
     @ObservedObject var state: AppState
     @ViewState var selection: String?
     @ViewState var query = ""
+    @ViewState private var copiedTaskID: String?
+    @ViewState private var confirmClear = false
+    @ViewState private var deleteTarget: TaskRecord?
 
     var filtered: [TaskRecord] {
         Self.filter(state.tasks, matching: query)
@@ -45,6 +48,23 @@ struct HistoryView: View {
                 }
             }
             .searchable(text: $query, placement: .sidebar, prompt: "Search tasks")
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if !state.tasks.isEmpty {
+                    VStack(spacing: 0) {
+                        Divider().overlay(P.hairline)
+                        HStack {
+                            Text("\(state.tasks.count) \(state.tasks.count == 1 ? "task" : "tasks")")
+                                .font(T.caption).foregroundStyle(P.ink3)
+                            Spacer()
+                            Button("Clear") { confirmClear = true }
+                                .buttonStyle(LinkButton())
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                    }
+                    .background(.bar)
+                }
+            }
             .navigationSplitViewColumnWidth(230)
         } detail: {
             if let t = Self.detailTask(from: state.tasks, matching: query, selection: selection) {
@@ -54,9 +74,52 @@ struct HistoryView: View {
             }
         }
         .tint(P.canopy)
-        .frame(width: 780, height: 520)
+        .frame(minWidth: 740, idealWidth: 800, minHeight: 480, idealHeight: 540)
         .onAppear {
-            if selection == nil { selection = Self.detailTask(from: state.tasks, matching: query, selection: nil)?.id }
+            if let requested = state.openHistoryTaskID {
+                query = ""
+                selection = requested
+                state.openHistoryTaskID = nil
+            } else if selection == nil {
+                selection = Self.detailTask(from: state.tasks, matching: query, selection: nil)?.id
+            }
+        }
+        .onChange(of: state.openHistoryTaskID) { _, requested in
+            guard let requested else { return }
+            query = ""
+            selection = requested
+            state.openHistoryTaskID = nil
+        }
+        .confirmationDialog(
+            "Clear task history?",
+            isPresented: $confirmClear,
+            titleVisibility: .visible
+        ) {
+            Button("Clear history", role: .destructive) {
+                state.clearHistory()
+                selection = Self.detailTask(from: state.tasks, matching: query, selection: nil)?.id
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Removes finished tasks from History on this Mac. This cannot be undone.")
+        }
+        .confirmationDialog(
+            "Delete \u{201C}\(deleteTarget?.title ?? "this task")\u{201D}?",
+            isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Delete task", role: .destructive) {
+                if let t = deleteTarget {
+                    state.deleteTask(id: t.id)
+                    if selection == t.id {
+                        selection = Self.detailTask(from: state.tasks, matching: query, selection: nil)?.id
+                    }
+                }
+                deleteTarget = nil
+            }
+            Button("Cancel", role: .cancel) { deleteTarget = nil }
+        } message: {
+            Text("Removes this task record from History on this Mac. This cannot be undone.")
         }
     }
 
@@ -65,10 +128,10 @@ struct HistoryView: View {
             StepGlyph(status: t.state == "active" ? .active : t.landed ? .done : .failed)
             VStack(alignment: .leading, spacing: 1) {
                 Text(t.title).font(T.body).lineLimit(1)
-                Text(t.started.formatted(date: .omitted, time: .shortened)).font(T.caption).foregroundStyle(P.ink3)
+                Text(t.started.formatted(date: .omitted, time: .shortened)).font(T.caption).foregroundStyle(.secondary)
             }
             Spacer()
-            Text(formatDuration(t.duration)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink3)
+            Text(formatDuration(t.duration)).font(T.mono.monospacedDigit()).foregroundStyle(.secondary)
         }
         .frame(height: 34)
         .accessibilityElement(children: .combine)
@@ -97,14 +160,32 @@ struct HistoryView: View {
                 }
                 HStack(spacing: 8) {
                     Button("Replay in Dry-run") {
-                        state.mode = .dryRun
-                        state.ask(t.title, replay: true)  // never remembered: the title may be model text
+                        state.replayDryRun(t.title)
                     }.buttonStyle(SecondaryButton())
-                    Button("Copy log") {
+                    Button {
                         let log = t.steps.map { "\($0.line)\t\(String(format: "%.2f s", $0.totalMs / 1000))" }.joined(separator: "\n")
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(log, forType: .string)
-                    }.buttonStyle(SecondaryButton())
+                        let taskID = t.id
+                        copiedTaskID = taskID
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                            if copiedTaskID == taskID { copiedTaskID = nil }
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            if copiedTaskID == t.id {
+                                Image(systemName: "checkmark").font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(P.landed)
+                            }
+                            Text(copiedTaskID == t.id ? "Copied" : "Copy log")
+                        }
+                    }
+                    .buttonStyle(SecondaryButton())
+                    Spacer()
+                    if t.state != "active" {
+                        Button("Delete") { deleteTarget = t }
+                            .buttonStyle(LinkButton(color: P.cutaway))
+                    }
                 }
             }
             .padding(20)
@@ -141,47 +222,79 @@ struct HistoryView: View {
         .accessibilityHidden(true)
     }
 
+    /// Segment widths clamped strictly to `availableWidth` (including gaps).
+    static func barWidths(values: [Double], scale: Double, availableWidth: CGFloat, gap: CGFloat = 1) -> [CGFloat] {
+        let positive = values.map { max(0, $0) }
+        let activeCount = positive.filter { $0 > 0 }.count
+        guard activeCount > 0, availableWidth > 0, scale > 0 else { return Array(repeating: 0, count: values.count) }
+        let usable = max(0, availableWidth - CGFloat(max(0, activeCount - 1)) * gap)
+        let raw = positive.map { v -> CGFloat in
+            guard v > 0 else { return 0 }
+            return max(1.5, CGFloat(v / scale) * usable)
+        }
+        let total = raw.reduce(0, +)
+        guard total > usable, total > 0 else { return raw }
+        let shrink = usable / total
+        return raw.map { $0 * shrink }
+    }
+
+    static func actionAccessibilityLabel(_ n: Int, _ s: Step) -> String {
+        let outcome = s.ok ? "passed" : "failed"
+        var label = "Action \(n), \(outcome), \(s.text), \(String(format: "%.1f", s.totalMs / 1000)) seconds: "
+            + "see \(Int(s.see ?? 0)) ms, send \(Int(s.send ?? 0)) ms, think \(Int(s.think ?? 0)) ms, "
+            + "act \(Int(s.act ?? 0)) ms, app \(Int(s.app ?? 0)) ms, check \(Int(s.check ?? 0)) ms"
+        if let waited = s.waitedMs, waited > 0 {
+            label += ", waited \(Int(waited)) ms for you"
+        }
+        return label
+    }
+
     func actionRow(_ n: Int, _ s: Step, scale: Double) -> some View {
         let values = [s.see, s.send, s.think, s.act, s.app, s.check].map { $0 ?? 0 }
-        let width: Double = 230
-        return HStack(spacing: 10) {
+        return HStack(spacing: 8) {
             Text("\(n)").font(T.mono).foregroundStyle(P.ink3).frame(width: 16, alignment: .leading)
             VStack(alignment: .leading, spacing: 2) {
                 Text(s.line).font(T.mono).foregroundStyle(P.ink).lineLimit(1)
                 Text(s.text).font(T.caption).foregroundStyle(P.ink3).lineLimit(1)
             }
-            .frame(width: 170, alignment: .leading)
-            Image(systemName: s.ok ? "checkmark" : "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(s.ok ? P.canopy : P.cutaway)
+            .frame(width: 156, alignment: .leading)
+            Image(systemName: s.ok ? "checkmark" : "xmark")
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(s.ok ? P.canopy : P.cutaway)
+                .frame(width: 10)
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 1) {
-                    ForEach(0..<6) { i in
-                        let w = max(0, values[i] / scale * width)
-                        if w > 0 {
-                            if i == 3, let waited = s.waitedMs, waited > 0 {
-                                let ww = min(w, waited / scale * width)
-                                HStack(spacing: 0) {
-                                    RoundedRectangle(cornerRadius: 2).fill(Self.clockColors[3]).frame(width: max(1, w - ww))
-                                    Hatch().frame(width: ww).clipShape(RoundedRectangle(cornerRadius: 2))
+                GeometryReader { geo in
+                    let widths = Self.barWidths(values: values, scale: scale, availableWidth: geo.size.width, gap: 1)
+                    HStack(spacing: 1) {
+                        ForEach(0..<6) { i in
+                            let w = widths[i]
+                            if w > 0 {
+                                if i == 3, let waited = s.waitedMs, waited > 0 {
+                                    let ww = min(w, CGFloat(waited / max(1, values[3])) * w)
+                                    HStack(spacing: 0) {
+                                        RoundedRectangle(cornerRadius: 2).fill(Self.clockColors[3]).frame(width: max(0, w - ww))
+                                        Hatch().frame(width: ww).clipShape(RoundedRectangle(cornerRadius: 2))
+                                    }
+                                } else {
+                                    RoundedRectangle(cornerRadius: 2).fill(Self.clockColors[i]).frame(width: w)
                                 }
-                            } else {
-                                RoundedRectangle(cornerRadius: 2).fill(Self.clockColors[i]).frame(width: max(1.5, w))
                             }
                         }
                     }
+                    .frame(width: geo.size.width, height: 10, alignment: .leading)
                 }
-                .frame(width: width, height: 10, alignment: .leading)
+                .frame(minWidth: 80, maxWidth: .infinity, minHeight: 10, maxHeight: 10)
                 if let waited = s.waitedMs, waited > 0 {
                     Text(String(format: "waited %.1f s for you", waited / 1000)).font(.system(size: 9.5)).foregroundStyle(P.hold)
                 }
             }
             .help(zip(Self.clockNames, values).map { "\($0) \(Int($1)) ms" }.joined(separator: "  "))
-            Spacer()
             Text(String(format: "%.2f s", s.totalMs / 1000)).font(T.monoStrong.monospacedDigit()).foregroundStyle(P.ink)
-                .fixedSize().frame(width: 58, alignment: .trailing)
+                .fixedSize().frame(width: 52, alignment: .trailing)
         }
         .padding(.vertical, 9)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Action \(n), \(s.text), \(String(format: "%.1f", s.totalMs / 1000)) seconds: think \(Int(s.think ?? 0)) milliseconds, act \(Int(s.act ?? 0))")
+        .accessibilityLabel(Self.actionAccessibilityLabel(n, s))
     }
 }
 

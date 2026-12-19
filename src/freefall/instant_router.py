@@ -133,12 +133,28 @@ def _intent_for(choice: str, *, platform: str | None, pointer_known: bool, app: 
     return None
 
 
+def _question(*, include_browser: bool, include_click: bool) -> tuple[tuple[str, ...], Question]:
+    if include_browser and include_click:
+        return ROUTER_OPTIONS, ROUTER_QUESTION
+    options = tuple(
+        opt
+        for opt in ROUTER_OPTIONS
+        if (include_browser or opt not in _BROWSER_LABELS) and (include_click or opt not in _CLICK_LABELS)
+    )
+    return options, Question(
+        name=ROUTER_QUESTION.name,
+        kind=ROUTER_QUESTION.kind,
+        instructions=ROUTER_QUESTION.instructions,
+        options=list(options),
+    )
+
+
 def _confidence(answer: Answer) -> float | None:
     signals: list[float] = []
     if answer.confidence is not None:
         signals.append(answer.confidence)
     if answer.probabilities:
-        signals.append(max(answer.probabilities.values()))
+        signals.append(answer.probabilities.get(answer.choice, 0.0))
     return min(signals) if signals else None
 
 
@@ -159,15 +175,16 @@ async def route(
     planned and safety-checked exactly like one the grammar matched."""
     if decider is None or not eligible(text):
         return None
+    options, question = _question(include_browser=instant.is_browser(app), include_click=pointer_known)
     try:
         async with asyncio.timeout(timeout_s):
-            answers = await decider.decide([ROUTER_QUESTION], text=text)
+            answers = await decider.decide([question], text=text)
     except Exception:
         return None
     if not answers or len(answers) != 1:
         return None
     answer = answers[0]
-    if answer.name != ROUTER_QUESTION.name or answer.choice not in ROUTER_OPTIONS:
+    if answer.name != question.name or answer.choice not in options:
         return None
     confidence = _confidence(answer)
     if confidence is None or confidence < threshold:

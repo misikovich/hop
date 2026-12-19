@@ -77,3 +77,28 @@ import Testing
     state.tasks = []
     #expect(try await settle(host, limit, overflow: false) == idle)
 }
+
+@MainActor
+@Test func popoverHasPositiveInitialHeightAndShowsWaitingConfirmBanner() throws {
+    _ = NSApplication.shared
+    let suite = "ai.freefall.popover-confirm-layout-tests"
+    let store = try #require(UserDefaults(suiteName: suite))
+    store.removePersistentDomain(forName: suite)
+    defer { store.removePersistentDomain(forName: suite) }
+    let state = AppState(store: store)
+    state.keyIsSaved = { _ in true }
+    state.chatgptSignIn = .missing
+    state.status = .connected
+    var task = TaskRecord(id: "w1", title: "Send draft", state: "active", started: Date(), mode: "background")
+    task.steps = [Step(id: "s1", line: "click 100 100", text: "Click Send", status: .waiting)]
+    state.tasks = [task]
+    state.overlay.model.requestConfirm(id: "c1", summary: "Click Send", countdown: 6)
+
+    let host = PopoverView(state: state, maximumHeight: 900).makeController()
+    #expect(host.preferredContentSize.width == 360)
+    #expect(host.preferredContentSize.height > 120)
+    let window = NSWindow(contentViewController: host)
+    defer { window.orderOut(nil) }
+    host.view.layoutSubtreeIfNeeded()
+    #expect(host.view.frame.height > 120)
+}

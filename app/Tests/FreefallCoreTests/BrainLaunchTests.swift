@@ -236,6 +236,17 @@ import Testing
         #expect(Disclosure.recipient(spec: id) == nil)
     }
 
+    @Test func reasoningEffortBecomesServeArgumentsSafely() {
+        #expect(BrainLaunch.ReasoningEffort.off.serveArguments == [])
+        #expect(BrainLaunch.ReasoningEffort.low.serveArguments == ["--reasoning-effort", "low"])
+        #expect(BrainLaunch.ReasoningEffort.medium.serveArguments == ["--reasoning-effort", "medium"])
+        #expect(BrainLaunch.ReasoningEffort.high.serveArguments == ["--reasoning-effort", "high"])
+        #expect(BrainLaunch.ReasoningEffort.fromStored(nil) == .off)
+        #expect(BrainLaunch.ReasoningEffort.fromStored("") == .off)
+        #expect(BrainLaunch.ReasoningEffort.fromStored("--provider") == .off)
+        #expect(BrainLaunch.ReasoningEffort.fromStored("HIGH") == .high)
+    }
+
     @Test func fallsBackToUvThenExplains() throws {
         let uv = try command(nil, files: ["/src/freefall/pyproject.toml", "/opt/homebrew/bin/uv"])
         #expect(uv.executable == "/opt/homebrew/bin/uv")

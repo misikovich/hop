@@ -17,8 +17,12 @@ enum WakeModel {
     // The spotter timestamps phones in 40 ms steps. A short "Hop" can
     // span six steps depending on where it lands in the audio stream.
     // Put the cutoff between steps to tolerate Float timestamp rounding.
-    static func acceptsMatch(keyword: String, phoneSpan: Float) -> Bool {
-        keyword != "rounded" || phoneSpan <= 0.26
+    static func acceptsMatch(keyword: String, phoneSpan: Float, singleWordHop: Bool = false) -> Bool {
+        if keyword == "rounded" { return phoneSpan <= 0.26 }
+        if keyword == "short" { return phoneSpan <= 0.34 }
+        if keyword == "open" { return phoneSpan <= 0.48 }
+        if singleWordHop && keyword == "wake" { return phoneSpan <= 0.48 }
+        return true
     }
 
     static var directory: URL? {
@@ -55,13 +59,14 @@ enum WakeModel {
         let words = phrase.uppercased().split(whereSeparator: \.isWhitespace)
         guard (1...4).contains(words.count), phrase.count <= 60 else { throw Failure.invalid }
         let data = try String(contentsOf: lexicon, encoding: .utf8)
+        let searchable = "\n" + data
         return try words.map { word in
             guard word.allSatisfy({ $0.isASCII && ($0.isLetter || $0 == "'") }),
-                  let match = data.range(of: "\n" + word + " "),
-                  let end = data[match.upperBound...].firstIndex(of: "\n") else {
+                  let match = searchable.range(of: "\n" + word + " ") else {
                 throw Failure.unknownWord(String(word))
             }
-            return String(data[match.upperBound..<end])
+            let end = searchable[match.upperBound...].firstIndex(of: "\n") ?? searchable.endIndex
+            return String(searchable[match.upperBound..<end])
         }.joined(separator: " ") + " @wake"
     }
 }
@@ -70,6 +75,7 @@ enum WakeModel {
 /// All access, including stream resets, is serialized by the microphone worker.
 final class SherpaWakeDetector: WakeDetecting {
     private let detector: OpaquePointer
+    private let singleWordHop: Bool
     private var stream: OpaquePointer?
     private var samples = 0
 
@@ -77,16 +83,21 @@ final class SherpaWakeDetector: WakeDetecting {
         var words = try WakeModel.tokens(phrase, lexicon: directory.appendingPathComponent("en.phone"))
         // A short, rounded "Hop" can decode with OW instead of AA. Only
         // allow that alternate vowel in a brief standalone wake word.
-        if phrase.lowercased() == "hop" { words += "\nHH OW1 P @rounded" }
+        singleWordHop = phrase.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "hop"
+        if singleWordHop {
+            words += "\nHH AO1 P @open"
+            words += "\nHH AH1 P @short"
+            words += "\nHH OW1 P @rounded"
+        }
         let suffix = "-epoch-13-avg-2-chunk-8-left-64"
         var config = SherpaOnnxKeywordSpotterConfig()
         config.feat_config.sample_rate = 16000
         config.feat_config.feature_dim = 80
         config.model_config.num_threads = 1
-        config.max_active_paths = 4
+        config.max_active_paths = 8
         config.num_trailing_blanks = 1
-        config.keywords_score = 1
-        config.keywords_threshold = 0.25
+        config.keywords_score = singleWordHop ? 1.4 : 1.25
+        config.keywords_threshold = singleWordHop ? 0.16 : 0.20
 
         // The C API copies the strings during creation.
         var strings: [UnsafeMutablePointer<CChar>] = []
@@ -138,11 +149,13 @@ final class SherpaWakeDetector: WakeDetecting {
             guard r.pointee.count > 0, let keyword = r.pointee.keyword, keyword.pointee != 0,
                   let times = r.pointee.timestamps else { continue }
             let finalPhone = times[Int(r.pointee.count) - 1]
-            if !WakeModel.acceptsMatch(keyword: String(cString: keyword), phoneSpan: finalPhone - times[0]) {
+            if !WakeModel.acceptsMatch(keyword: String(cString: keyword), phoneSpan: finalPhone - times[0],
+                                       singleWordHop: singleWordHop) {
                 reset()
                 return nil
             }
-            let last = r.pointee.start_time + finalPhone
+            // Trim ~40 ms after finalPhone so the wake plosive release stays out of the command.
+            let last = r.pointee.start_time + finalPhone + 0.04
             return max(0, Double(samples) / 24000 - Double(last))
         }
         return nil

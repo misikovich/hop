@@ -138,4 +138,20 @@ import FreefallCore
             #expect(OverlayPanel.dropsInjected(type, key))
         }
     }
+
+    @MainActor
+    @Test func confirmEarconIsValidWAVAndMultilineSummarySanitizesAndFits() {
+        let wav = Earcon.wavData(for: .confirm)
+        #expect(wav.count > 44)
+        #expect(String(data: wav.prefix(4), encoding: .ascii) == "RIFF")
+
+        let dirty = "type \"hello\nworld\nthis is a very long multiline command that would otherwise overflow the confirmation pill width\""
+        let cleaned = ConfirmPill.cleanSummary(dirty)
+        #expect(!cleaned.contains("\n") && !cleaned.contains("\r"))
+        #expect(cleaned.contains("hello world"))
+
+        let pill = ConfirmPill(summary: dirty, remaining: 8, total: 10, onApprove: { _ in }, onCancel: {})
+        let img = DrawShots.render(pill, size: CGSize(width: 620, height: 50), scale: 1)
+        #expect(img != nil)
+    }
 }

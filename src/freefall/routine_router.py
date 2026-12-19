@@ -31,7 +31,7 @@ def _confidence(answer: Answer) -> float | None:
     if answer.confidence is not None:
         signals.append(answer.confidence)
     if answer.probabilities:
-        signals.append(max(answer.probabilities.values()))
+        signals.append(answer.probabilities.get(answer.choice, 0.0))
     return min(signals) if signals else None
 
 

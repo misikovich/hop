@@ -13,12 +13,26 @@ public struct Flight: Equatable, Sendable {
 
     public static func plan(from s: CGPoint, to t: CGPoint, at time: Double) -> Flight {
         let dx = t.x - s.x, dy = t.y - s.y
-        let d = max(0.001, hypot(dx, dy))
+        let rawD = hypot(dx, dy)
+        let d = max(0.001, rawD)
         let mid = CGPoint(x: (s.x + t.x) / 2, y: (s.y + t.y) / 2)
-        // The two unit normals of S->T; pick the one pointing up the screen (negative Y).
+        guard rawD >= 0.5 else {
+            return Flight(start: s, control: mid, end: t, duration: Theme.Buddy.flightDuration(d), startTime: time)
+        }
+        // The two unit normals of S->T; pick the one pointing up the screen (negative Y),
+        // and always arc left for vertical flights regardless of floating-point sign.
         var n = CGPoint(x: -dy / d, y: dx / d)
-        if n.y > 0 || (n.y == 0 && n.x > 0) { n = CGPoint(x: -n.x, y: -n.y) }
+        if abs(dx) < 0.5 {
+            n = CGPoint(x: -1, y: 0)
+        } else if n.y > 0 {
+            n = CGPoint(x: -n.x, y: -n.y)
+        }
         let lift = Theme.Buddy.arcLift(d)
+        // Near the top of the screen (e.g. launching from cameraAnchor), flip an
+        // upward arc downward so the flight never clips above the display.
+        if min(s.y, t.y) < 120 && n.y < 0 && mid.y + n.y * lift < 48 {
+            n = CGPoint(x: -n.x, y: -n.y)
+        }
         let c = CGPoint(x: mid.x + n.x * lift, y: mid.y + n.y * lift)
         return Flight(start: s, control: c, end: t, duration: Theme.Buddy.flightDuration(d), startTime: time)
     }

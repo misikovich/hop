@@ -74,6 +74,32 @@ import Testing
         #expect(e.lastPID == 4242 && opens.calls.first?.1 == false)
     }
 
+    @Test func coldLaunchBackgroundLinkSetsLaunchingPath() {
+        let opens = Opens()
+        let e = executor(.background, opens: opens)
+        e.defaultHandler = { _ in URL(fileURLWithPath: "/Applications/Browser.app") }
+        e.runningPID = { _ in nil }
+        e.launchWait = 0.05
+        #expect(e.execute(.open(target: "https://example.com"), mapping: nil).ok)
+        #expect(e.lastPID == nil && e.launchingPath == "/Applications/Browser.app")
+        #expect(e.currentTargetPID == nil)
+    }
+
+    @Test func nonActingCommandsPreserveNextBrowserChoice() throws {
+        let opens = Opens()
+        let e = executor(.background, opens: opens)
+        let browser = URL(fileURLWithPath: "/Applications/Safari.app")
+        e.isBrowser = { $0 == browser }
+        e.runningPID = { _ in 123 }
+        let url = try #require(URL(string: "https://example.com"))
+        #expect(e.execute(.open(target: "Safari"), mapping: nil).ok)
+        #expect(e.execute(.say(text: "Opening"), mapping: nil).ok)
+        #expect(e.execute(.note(text: "navigating"), mapping: nil).ok)
+        #expect(e.execute(.wait(ms: 1), mapping: nil).ok)
+        #expect(e.execute(.open(target: url.absoluteString), mapping: nil).ok)
+        #expect(opens.calls.last?.0 == .link(url: url, browser: browser))
+    }
+
     @Test func privateLinksRequireTheBoundBrowser() throws {
         let opens = Opens()
         let e = executor(.drive, target: "Test Browser", opens: opens)

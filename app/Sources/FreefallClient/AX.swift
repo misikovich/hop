@@ -17,11 +17,47 @@ public struct AXNode: CustomStringConvertible {
         return err == .success ? value : nil
     }
 
-    public func string(_ name: String) -> String? {
-        guard let v = attr(name) else { return nil }
+    /// Batch-read multiple attributes in one Mach IPC round-trip.
+    public func attrs(_ names: [String]) -> [String: CFTypeRef] {
+        var values: CFArray?
+        let err = AXUIElementCopyMultipleAttributeValues(element, names as CFArray, [], &values)
+        guard err == .success, let arr = values as? [AnyObject], arr.count == names.count else { return [:] }
+        var out: [String: CFTypeRef] = [:]
+        out.reserveCapacity(names.count)
+        for (i, name) in names.enumerated() {
+            let v: CFTypeRef = arr[i]
+            if CFGetTypeID(v) == CFNullGetTypeID() { continue }
+            if CFGetTypeID(v) == AXValueGetTypeID(), AXValueGetType(v as! AXValue) == .axError { continue }
+            out[name] = v
+        }
+        return out
+    }
+
+    public static func stringValue(_ raw: CFTypeRef?) -> String? {
+        guard let v = raw else { return nil }
         if let s = v as? String { return s }
         if let n = v as? NSNumber { return n.stringValue }
         return nil
+    }
+
+    public static func rectValue(pos: CFTypeRef?, size: CFTypeRef?) -> CGRect? {
+        guard let p = pos, let s = size,
+              CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID(),
+              AXValueGetType(p as! AXValue) == .cgPoint,
+              AXValueGetType(s as! AXValue) == .cgSize else { return nil }
+        var point = CGPoint.zero
+        var sz = CGSize.zero
+        guard AXValueGetValue(p as! AXValue, .cgPoint, &point),
+              AXValueGetValue(s as! AXValue, .cgSize, &sz) else { return nil }
+        return CGRect(origin: point, size: sz)
+    }
+
+    public func setTimeout(_ seconds: Float) {
+        AXUIElementSetMessagingTimeout(element, seconds)
+    }
+
+    public func string(_ name: String) -> String? {
+        Self.stringValue(attr(name))
     }
 
     public var role: String { string(kAXRoleAttribute) ?? "" }
@@ -120,9 +156,12 @@ public struct AXNode: CustomStringConvertible {
     /// (seen right after launch), walk its windows for the smallest element
     /// whose frame holds the point.
     public func elementOrDeepest(at p: CGPoint) -> AXNode? {
+        setTimeout(0.08)
+        let deadline = CFAbsoluteTimeGetCurrent() + 0.15
         // Inactive apps can answer with an element that does not hold the point
         // (often their menu bar); ignore such hits.
         let hit = element(at: p).flatMap { h -> AXNode? in
+            h.setTimeout(0.08)
             guard h.role != "AXApplication" else { return h }
             return (h.frame?.contains(p) ?? false) ? h : nil
         }
@@ -133,10 +172,14 @@ public struct AXNode: CustomStringConvertible {
         if let h = hit, !containers.contains(h.role) { return h }
         var best: (AXNode, CGFloat)?
         let roots = hit.map { $0.role == "AXApplication" ? allWindows : [$0] } ?? allWindows
-        var stack = roots.filter { $0.frame?.contains(p) ?? false }
+        var stack = roots.filter {
+            $0.setTimeout(0.08)
+            return $0.frame?.contains(p) ?? false
+        }
         var seen = 0
-        while let n = stack.popLast(), seen < 3000 {
+        while let n = stack.popLast(), seen < 3000, CFAbsoluteTimeGetCurrent() < deadline {
             seen += 1
+            n.setTimeout(0.08)
             guard let f = n.frame, f.contains(p) else { continue }
             let area = f.width * f.height
             if best == nil || area <= best!.1 { best = (n, area) }
@@ -207,19 +250,66 @@ public enum Apps {
 
     public static var frontmost: NSRunningApplication? { NSWorkspace.shared.frontmostApplication }
 
+    private static let systemChromeBundleIDs: Set<String> = [
+        "com.apple.dock",
+        "com.apple.WindowManager",
+        "com.apple.controlcenter",
+        "com.apple.notificationcenterui",
+        "com.apple.SystemUIServer",
+        "com.apple.Spotlight",
+    ]
+
+    private static let systemChromeLayers: Set<Int> = [
+        Int(CGWindowLevelForKey(.dockWindow)),
+        Int(CGWindowLevelForKey(.mainMenuWindow)),
+        Int(CGWindowLevelForKey(.statusWindow)),
+    ]
+
+    static func isSystemChromeProcess(_ pid: pid_t, ownerName: String?) -> Bool {
+        if let ownerName, ownerName == "Window Server" || ownerName == "WindowServer" {
+            return true
+        }
+        if let bundle = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier,
+           systemChromeBundleIDs.contains(bundle) {
+            return true
+        }
+        return false
+    }
+
+    static func pidAt(
+        _ p: CGPoint,
+        windows: [[String: Any]],
+        excluding: Set<pid_t> = [],
+        isSystemChrome: (pid_t, String?) -> Bool = Self.isSystemChromeProcess
+    ) -> pid_t? {
+        let maxLayer = Int(CGWindowLevelForKey(.screenSaverWindow))
+        for w in windows {
+            guard let layer = (w[kCGWindowLayer as String] as? NSNumber)?.intValue,
+                  layer >= 0 && layer < maxLayer,
+                  !systemChromeLayers.contains(layer),
+                  let pid = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                  !excluding.contains(pid),
+                  let b = w[kCGWindowBounds as String] as? [String: CGFloat]
+            else { continue }
+            if let a = (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue, a <= 0 { continue }
+            let width = b["Width"] ?? 0
+            let height = b["Height"] ?? 0
+            guard width > 1 && height > 1 else { continue }
+            let owner = w[kCGWindowOwnerName as String] as? String
+            if isSystemChrome(pid, owner) { continue }
+            let r = CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: width, height: height)
+            if r.contains(p) { return pid }
+        }
+        return nil
+    }
+
     /// The app that owns the on-screen window under a global point.
+    /// Includes normal plus floating/popover/sheet/menu layers, excluding
+    /// `excluding` and macOS system chrome (Dock, menu bar, Window Server, etc.).
     public static func pidAt(_ p: CGPoint, excluding: Set<pid_t> = []) -> pid_t? {
         guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
             return nil
         }
-        for w in info {
-            guard let layer = w[kCGWindowLayer as String] as? Int, layer == 0,
-                let pid = w[kCGWindowOwnerPID as String] as? pid_t, !excluding.contains(pid),
-                let b = w[kCGWindowBounds as String] as? [String: CGFloat]
-            else { continue }
-            let r = CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0)
-            if r.contains(p) { return pid }
-        }
-        return nil
+        return pidAt(p, windows: info, excluding: excluding)
     }
 }

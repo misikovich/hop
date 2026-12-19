@@ -1153,7 +1153,7 @@ import Testing
         var wrote = false
         let nbspField = Executor.AXTextField(
             readValue: { wrote ? "hello\u{00A0}world\n" : "\n" },
-            isSettable: { $0 == kAXSelectedTextAttribute },
+            isSettable: { $0 == kAXSelectedTextAttribute || $0 == kAXSelectedTextRangeAttribute },
             set: { _, _ in wrote = true; return true }
         )
         let nbspOut = ex.axType("hello world", field: nbspField, planned: [])
@@ -1206,5 +1206,85 @@ import Testing
         )
         let out = ex.axType("hello", field: okField, planned: [])
         #expect(out?.ok == true && out?.via == "ax-value")
+    }
+
+    @Test func currentTargetPIDNeverBlocksOnLaunchingPath() {
+        let e = Executor(mode: .background, poster: RecordingPoster())
+        e.resolveOpen = { _ in .app(path: "/System/Applications/Calculator.app") }
+        e.performOpen = { _, _ in nil }
+        e.runningPID = { _ in nil }
+        e.launchWait = 2.0
+        #expect(e.execute(.open(target: "Calculator"), mapping: nil).ok)
+        let t0 = Date()
+        #expect(e.currentTargetPID == nil)
+        #expect(Date().timeIntervalSince(t0) < 0.1)
+    }
+
+    @Test func replaceSelectionAcceptsChromiumTrailingNewline() {
+        let ex = Executor(mode: .background, poster: RecordingPoster())
+        ex.axTypeSettleTimeout = 0
+        var value = "old\n"
+        var range = NSRange(location: 0, length: value.utf16.count)
+        var field = Executor.AXTextField(
+            readValue: { value },
+            isSettable: { $0 == kAXSelectedTextAttribute || $0 == kAXSelectedTextRangeAttribute },
+            set: { _, text in
+                value = text + "\n"
+                range = NSRange(location: value.utf16.count, length: 0)
+                return true
+            }
+        )
+        field.readRange = { range }
+        field.setRange = { range = $0; return true }
+        let out = ex.selectAll(field: field, pid: 42, planned: []) { _ in true }
+        #expect(out.ok && ex.selectedAll != nil)
+        let replaced = ex.replaceSelection(ex.selectedAll!, text: "hello", pid: 42, requested: nil, planned: [])
+        #expect(replaced.ok && replaced.via == "ax-insert")
+    }
+
+    @MainActor @Test func escapeCancelsOpenConfirmationAndFinishOnDeviceHonorsStopAndTurn() {
+        let overlay = OverlayController()
+        let session = ClientSession(config: SessionConfig(), overlay: overlay)
+        var answered: (String, Bool)?
+        overlay.model.onConfirm = { id, ok in answered = (id, ok) }
+        overlay.model.requestConfirm(id: "c1", summary: "Press Send", countdown: 10)
+        session.escapePressed()
+        #expect(overlay.model.confirm == nil)
+        #expect(answered?.0 == "c1" && answered?.1 == false)
+
+        // finishOnDevice must not clear `stopped` after userStop().
+        session.userStop()
+        #expect(session.stopped)
+        session.finishOnDevice("hello", after: ErrorEvent(code: "audio", message: "fallback"))
+        #expect(session.stopped)
+
+        // Stale turnID must be ignored after a newer beginTalk().
+        session.resumeInput()
+        session.beginTalk()
+        session.talk.keep(Data([1, 2, 3, 4]))
+        let (_, oldTurn) = session.talk.takeWithTurn()
+        session.beginTalk()
+        var logged: [String] = []
+        session.events.log = { logged.append($0) }
+        session.finishOnDevice("stale", after: ErrorEvent(code: "audio", message: "fallback"), turnID: oldTurn)
+        #expect(logged.isEmpty)
+    }
+
+    @Test func voicePlayerHandlesConfigChangeSafely() {
+        let player = VoicePlayer()
+        player.handleConfigurationChange()
+        player.flush()
+        player.stop()
+        #expect(!player.hasPendingAudio)
+    }
+
+    @Test func canonicalBundleURLAndSameBundleMatchSymlinks() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("freefall-bundle-\(UUID().uuidString)")
+        let realApp = tmp.appendingPathComponent("Real.app")
+        let linkApp = tmp.appendingPathComponent("Link.app")
+        try FileManager.default.createDirectory(at: realApp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        try FileManager.default.createSymbolicLink(at: linkApp, withDestinationURL: realApp)
+        #expect(Executor.sameBundle(realApp, linkApp))
     }
 }

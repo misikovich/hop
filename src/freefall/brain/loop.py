@@ -399,12 +399,16 @@ def global_shortcut(cmd: Command, platform: str | None = None) -> bool:
     return keys in GLOBAL_COMBOS[resolve_platform(platform)]
 
 
-def same_app(opened: str, front: str) -> bool:
+def same_app(opened: str, front: str, *, opened_kind: str | None = None) -> bool:
     """Is `front` (the frontmost app's name) what `open "opened"` asked for?
     Loose: "Chrome" matches "Google Chrome"; a folder opens in Finder."""
     a = opened.strip().lower().removesuffix(".app").strip()
     b = front.strip().lower().removesuffix(".app").strip()
-    return bool(a and b) and (a in b or b in a or b == "finder")
+    if not (a and b):
+        return False
+    if b == "finder" and opened_kind in (None, "folder"):
+        return True
+    return a in b or b in a
 
 
 @dataclass
@@ -582,6 +586,8 @@ class Brain:
         self._watchers: list[asyncio.Task] = []  # app-response clocks, outlive their turn
         self._hold: asyncio.Event | None = None  # set = the next turn's commands may run
         self._turn_mutated = False
+        self._turn_mutated_verbs: set[str] = set()
+        self._turn_had_non_open_mutation = False
         self._model_failed = False  # the last turn ended because the model call failed
         self._turn_commands = 0  # command lines of the current turn handed to the dispatcher
         self._blip_sleep = asyncio.sleep  # the wait before planning a turn again after a model blip; tests replace it
@@ -589,6 +595,7 @@ class Brain:
         self._inspected = False  # guide: this turn asked to inspect, so another turn follows
         self._showed = False  # guide: this turn had a line that was not refused
         self._refused_turn = False  # background: a global shortcut was refused, skip the rest of the turn
+        self._duplicate_turn = False  # background: a duplicate link/click was skipped; skip further mutating lines
         # Mouse drawing this turn (commands.MAX_STROKES_PER_TURN, MAX_STROKE_POINTS):
         # strokes started, move points in the stroke held now, and whether a
         # line went past a limit (the rest of the turn is skipped).
@@ -596,6 +603,8 @@ class Brain:
         self._stroke_points = 0
         self._stroke_capped = False
         self._opened: str | None = None  # name of the last `open "..."` that ran
+        self._opened_kind: str | None = None  # app | folder | url | draft
+        self._next_open_browser: str | None = None  # browser named by the immediately preceding `open`
         self.said: list[str] = []  # say lines, in order (guide answers, follow-up context)
         # Verbs this turn ran (refused and denied lines included): a turn of
         # only say (and note/task) lines is a question to the user.
@@ -605,7 +614,7 @@ class Brain:
         self.draw_budget = draw.DrawBudget()
         # Repeated-step guard: the action lines of this turn and of the last
         # turn that acted, and how many turns in a row repeated them.
-        self._opened_links: set[str] = set()
+        self._opened_links: set[tuple[str, str | None]] = set()
         self._last_context_click: tuple[int, int] | None = None
         self._turn_actions: list[str] = []
         self._prev_actions: list[str] = []
@@ -832,8 +841,9 @@ class Brain:
                     else "Work inside the app you are given, or click inside one of its windows."
                 )
                 self.feedback.append(
-                    f"{cmd.as_written} refused: in Background mode keys reach only the app in front, so system "
-                    f"shortcuts (app search, the app switcher) do nothing. {how} The rest of that turn was skipped."
+                    f"{cmd.as_written} refused: in Background mode keys go only to the target app (the app you "
+                    f"selected or clicked in), so system shortcuts (app search, the app switcher) do nothing. "
+                    f"{how} The rest of that turn was skipped."
                 )
                 self.print(f"  REFUSED {cmd.raw}: background mode")
                 self._log("background_refused", line=cmd.raw)
@@ -1432,6 +1442,16 @@ class Brain:
             return
         if "stroke_checked" not in timing.extra and self.skips_past_stroke_limit(cmd, timing, assessment):
             return
+        if self._duplicate_turn and cmd.verb in MUTATING and not self._lets_go(cmd):
+            self._not_run(cmd)
+            if assessment is not None:
+                assessment.cancel()
+            timing.dispatched_t = self.clock.now()
+            timing.extra["verdict"] = "skip"
+            timing.extra["repeat_skipped"] = True
+            self.confirmed.append(f"{cmd.as_written} (skipped: an earlier duplicate action was skipped)")
+            self._finish_timing(timing)
+            return
         # Only the serial dispatcher sees the result of the preceding
         # command, including when both came from one streamed reply.
         duplicate = self._background_duplicate(cmd)
@@ -1439,17 +1459,19 @@ class Brain:
             self._not_run(cmd)
             if assessment is not None:
                 assessment.cancel()
-            # Close the client's pending check without asking or posting the action.
-            await self.gate.finalize(cmd, Verdict("deny", "repeated action"))
             timing.dispatched_t = self.clock.now()
-            timing.extra["verdict"] = "deny"
             timing.extra["repeat_skipped"] = True
             if duplicate:
-                # Later lines can assume the skipped input moved focus.
-                self._refused_turn = True
-                self.feedback.append(duplicate + " The rest of that reply was skipped.")
+                # Avoid a blocking red safety verdict pill and keep `done` usable
+                # in the same turn, while skipping dependent mutating lines.
+                timing.extra["verdict"] = "skip"
+                self._duplicate_turn = True
+                self.feedback.append(duplicate)
                 self.confirmed.append(f"{cmd.as_written} (skipped: already dispatched)")
             else:
+                # Close the client's pending check without asking or posting the action.
+                await self.gate.finalize(cmd, Verdict("deny", "repeated action"))
+                timing.extra["verdict"] = "deny"
                 self._repeat_blocked.append("type [redacted]" if cmd.verb in ("type", "el_type") else cmd.as_written)
                 self.confirmed.append(f"{cmd.as_written} (skipped: the same action already ran in the last two turns)")
             self.print(f"  SKIPPED {cmd.raw}: repeated")
@@ -1592,6 +1614,9 @@ class Brain:
             self._held_at = hold_at if cmd.verb == "hold" else None
         elif cmd.verb == "release" and cmd.args.get("key") == "all" and res.error is None:
             self._held_at = None
+        if cmd.verb in MUTATING and cmd.verb != "open":
+            self._turn_had_non_open_mutation = True
+            self._next_open_browser = None
         if cmd.verb in MUTATING:
             # The settle wait is for the last line sent, failed or not; the
             # no-change check is for the last line that succeeded (#263): its
@@ -1599,8 +1624,9 @@ class Brain:
             self._last_dispatch_t = timing.dispatched_t
             self._last_dispatch_client_t = res.posted_client_t
             if res.error is None:
+                self._turn_mutated_verbs.add(cmd.verb)
                 if self.cfg.background and not self.cfg.dry_run:
-                    self._remember_background_action(cmd)
+                    self._remember_background_action(cmd, res)
                 self._failed_double_at = None
                 self._last_mutating_cmd, self._changes_at_mutation = cmd, changes0
                 self._seq_at_mutation = seq0
@@ -1611,15 +1637,30 @@ class Brain:
         if verdict.action == "confirm":
             status += ", would ask user" if self.cfg.dry_run else ""
         self.confirmed.append(f"{cmd.as_written} ({status})")
+        obs = getattr(self.executor, "last_observed", None)
+        if res.error is None and isinstance(obs, dict) and obs:
+            timing.extra["observed"] = dict(obs)
+            if not self.cfg.dry_run and not self.cfg.guide and (
+                {"role", "title", "focused"} & obs.keys()
+                or obs.get("via") not in (None, "", "noop", "dry-run", "overlay")
+            ):
+                pairs = ", ".join(f"{k}={v}" for k, v in obs.items())
+                self.feedback.append(f"{cmd.as_written} observed (untrusted app text): {pairs}")
         self._report(cmd, res.events, verdict, timing)
         if cmd.verb == "note" and res.error is None:
             self.tasks.note_for(note_task_id, cmd.args["text"])
         if cmd.verb == "open" and res.error is None:
+            self._opened_kind = res.opened_kind
             # A URL names a resource, not the browser or mail app that handles it.
             if SCHEME.match(cmd.args["text"].strip()):
                 self._opened = None
+                self._next_open_browser = None
             else:
                 self._opened = res.opened_app or cmd.args["text"]
+                if res.opened_kind == "folder":
+                    self._next_open_browser = None
+                elif not (self.cfg.background and not self.cfg.dry_run):
+                    self._next_open_browser = self._normalize_browser_name(self._opened)
             if self.cfg.background and res.opened_kind == "app":
                 # Background never brings an app forward, so the next
                 # screenshot still shows the old app in front. Without this a
@@ -1925,10 +1966,10 @@ class Brain:
         signature = (turn, tuple(id(f) for f in frames), tuple(id(f) for f in extra_images), prompt, context)
         return _PlannerRequest(context, logged, images, prompt, messages, signature)
 
-    def _can_speculate(self, next_turn: int) -> bool:
+    def _can_speculate(self, next_turn: int, *, after_settle: bool = False) -> bool:
         """Whether to start a speculative next-turn request before this turn's
-        screen reaction settles. Only after a mutating action, within the
-        run's budget, and only with a provider that supports it."""
+        next iteration. Only after a mutating action, within the run's budget,
+        and only with a provider that supports it."""
         return (
             self.cfg.speculate
             and self._speculate_calls < self.cfg.speculate_max_calls
@@ -1938,20 +1979,20 @@ class Brain:
             and getattr(self.provider, "supports_speculation", False) is True
             and self._prefetch is None
             and self._turn_mutated
-            and self._last_mutating_cmd is not None
+            and (after_settle or self._last_mutating_cmd is not None)
             and not self.killswitch.stopped
             and not self.interrupted.is_set()
             and not self._frames_held_now()
             and self.ring.newest() is not None
         )
 
-    async def _start_prefetch(self, next_turn: int) -> None:
+    async def _start_prefetch(self, next_turn: int, *, after_settle: bool = False) -> None:
         """Start the next planner request on the current newest frame while
         the current action's screen reaction is being awaited. It is adopted
         by the next turn only when the exact prompt, frames and images match;
         otherwise it is closed unused (its prompt tokens are still billed)."""
         try:
-            if not self._can_speculate(next_turn):
+            if not self._can_speculate(next_turn, after_settle=after_settle):
                 return
             frames = self.ring.latest(self.cfg.frames_per_turn)
             if not frames:
@@ -2074,7 +2115,7 @@ class Brain:
                 await self._dispatch(cmd, timing, frame, assessment, plan)
                 if self.killswitch.stopped or timing.extra.get("skipped"):
                     continue  # the lines left in the queue are skipped as interrupted
-                if cmd.verb in MUTATING and timing.extra.get("verdict") != "deny":
+                if cmd.verb in MUTATING and timing.extra.get("verdict") != "deny" and not timing.extra.get("error"):
                     self._turn_mutated = True
                 if not self.cfg.dry_run and cmd.verb in MUTATING:
                     w = asyncio.create_task(self._watch_app_response(timing))
@@ -2302,21 +2343,49 @@ class Brain:
             return cmd.args["x"], cmd.args["y"]
         return None
 
-    def _remember_background_action(self, cmd: Command) -> None:
+    @staticmethod
+    def _normalize_browser_name(name: str) -> str:
+        return name.strip().lower().removesuffix(".app").strip()
+
+    def _remember_background_action(self, cmd: Command, res: ExecResult | None = None) -> None:
         # Wait/inspect and unrelated frame changes do not reset menu state.
         self._last_context_click = self._context_click(cmd)
-        if cmd.verb == "open" and (key := web_link_key(cmd.args["text"].strip())):
-            self._opened_links.add(key)
-            self.feedback.append(
-                "The browser accepted the link in the background. It may be hidden. Do not reopen it. "
-                "If asked only to open the link, reply done now. Page contents are not verified."
-            )
+        if cmd.verb == "open":
+            target = cmd.args["text"].strip()
+            if key := web_link_key(target):
+                self._opened_links.add((key, self._next_open_browser))
+                self._next_open_browser = None
+                self.feedback.append(
+                    "The browser accepted the link in the background. It may be hidden. Do not reopen it. "
+                    "If asked only to open the link, reply done now. Page contents are not verified."
+                )
+            elif not SCHEME.match(target):
+                if res is not None and res.opened_kind == "folder":
+                    self._next_open_browser = None
+                else:
+                    label = (res.opened_app if res is not None and res.opened_app else None) or target
+                    self._next_open_browser = self._normalize_browser_name(label)
+        elif cmd.verb in MUTATING:
+            self._next_open_browser = None
+
+    def _is_bg_open_only_turn(self) -> bool:
+        return (
+            self.cfg.background
+            and not self.cfg.dry_run
+            and not self._refused_turn
+            and not self._turn_had_non_open_mutation
+            and self._turn_mutated_verbs == {"open"}
+        )
 
     def _background_duplicate(self, cmd: Command) -> str | None:
         if not self.cfg.background or self.cfg.dry_run:
             return None
-        if cmd.verb == "open" and web_link_key(cmd.args["text"].strip()) in self._opened_links:
-            return "This link already opened in this task. If opening it was the goal, reply done alone."
+        if cmd.verb == "open" and (key := web_link_key(cmd.args["text"].strip())):
+            if self._next_open_browser is None:
+                if any(k == key for k, _ in self._opened_links):
+                    return "This link already opened in this task. If opening it was the goal, reply done alone."
+            elif (key, self._next_open_browser) in self._opened_links:
+                return "This link already opened in this task. If opening it was the goal, reply done alone."
         if self._last_context_click is not None and self._context_click(cmd) == self._last_context_click:
             return "Already right-clicked here. Use a visible menu item or ask the user for help."
         return None
@@ -2587,7 +2656,7 @@ class Brain:
         if self._opened is None or self.cfg.dry_run or self.cfg.background:
             return None
         front = self.frontmost_app()
-        if not front or same_app(self._opened, front):
+        if not front or same_app(self._opened, front, opened_kind=self._opened_kind):
             return None
         return f'"{self._opened}" is not in front (the frontmost app is "{front}")'
 
@@ -2670,6 +2739,7 @@ class Brain:
     async def _run(self, task: str) -> RunResult:
         self.task = task
         self._opened_links.clear()
+        self._next_open_browser = None
         self._last_context_click = None
         start = self.clock.now()
         self._speculate_calls = 0
@@ -2728,7 +2798,9 @@ class Brain:
                 self._hold = asyncio.Event()
                 early = asyncio.create_task(self._early_done())
             self._turn_mutated = False
-            self._inspected = self._showed = self._refused_turn = False
+            self._turn_mutated_verbs = set()
+            self._turn_had_non_open_mutation = False
+            self._inspected = self._showed = self._refused_turn = self._duplicate_turn = False
             self._turn_strokes = self._stroke_points = 0
             self._stroke_capped = False
             self._turn_verbs = set()
@@ -2848,6 +2920,12 @@ class Brain:
             if self._done_summary is not None:
                 summary = self._done_summary
                 acted = self._last_mutating_cmd is not None
+                if self._is_bg_open_only_turn():
+                    # Background `open` launches or routes behind the front window, so
+                    # front-window pixels need not change: treat `done` as verified.
+                    self._last_mutating_cmd = None
+                    result.status, result.summary = "done", summary
+                    break
                 if (self.cfg.verify_done or acted) and await self._settle():
                     # The done turn's own action changed nothing on screen
                     # (public #624): that is not done, whatever the summary says.
@@ -2900,17 +2978,16 @@ class Brain:
                     break
                 result.status, result.summary = "done", summary
                 break
-            # Speculative next-turn prefill: while the screen reacts to this
-            # turn's action, start the next planner request on the newest
-            # frame. The next turn adopts it only when its exact prompt, frames
-            # and images match; otherwise it is discarded unused.
-            prefetch_task = None
-            if self._can_speculate(turn + 1):
-                prefetch_task = asyncio.create_task(self._start_prefetch(turn + 1))
-            # Let the screen react before the next observation.
-            await self._settle()
-            if prefetch_task is not None:
-                await prefetch_task
+            if self._is_bg_open_only_turn():
+                self._last_mutating_cmd = None
+            else:
+                # Let the screen react before starting speculative prefill, so a
+                # prefill is not systematically built on a stale pre-settle frame
+                # and discarded (double-billed).
+                had_mutation = self._turn_mutated and self._last_mutating_cmd is not None
+                await self._settle()
+                if had_mutation and self._can_speculate(turn + 1, after_settle=True):
+                    await self._start_prefetch(turn + 1, after_settle=True)
             if self._after_repeat(changes0, result):
                 break
         result.turns = turn

@@ -17,7 +17,14 @@ import httpx
 import pytest
 
 from freefall.providers.base import Message, ProviderError
-from freefall.providers.openrouter import REASONING_HEADROOM, OpenRouterProvider
+from freefall.providers.openrouter import REASONING_HEADROOM, OpenRouterProvider, _MANDATORY_MODELS
+
+
+@pytest.fixture(autouse=True)
+def _clear_mandatory_cache():
+    _MANDATORY_MODELS.clear()
+    yield
+    _MANDATORY_MODELS.clear()
 
 MANDATORY = {"error": {"message": "Reasoning is mandatory for this endpoint and cannot be disabled.", "code": 400}}
 
@@ -153,3 +160,145 @@ def test_latency_routing_respects_pinned_providers(monkeypatch, tmp_path):
     _, (pinned,) = run(openrouter.create("mistralai/nano", cfg), [sse("done")])
     assert flash["provider"] == {"sort": "latency"}
     assert pinned["provider"] == {"order": ["mistral"], "allow_fallbacks": False}
+
+
+def test_mandatory_models_are_cached_across_instances():
+    first = provider("google/gemini-3.8-flash")
+    text, bodies = run(first, [httpx.Response(400, json=MANDATORY), sse("click 1 2")])
+    assert text == "click 1 2" and len(bodies) == 2
+    second = provider("google/gemini-3.8-flash:free")
+    text2, bodies2 = run(second, [sse("done ok")])
+    assert text2 == "done ok" and len(bodies2) == 1
+    assert bodies2[0]["reasoning"] == {"effort": "low", "exclude": True}
+
+
+def test_openrouter_route_lookup_normalizes_case_and_variant(tmp_path):
+    from freefall.config import load_config
+    from freefall.providers import openrouter
+
+    conf = tmp_path / "config.toml"
+    conf.write_text('openrouter_provider = ["mistral"]\n[openrouter_model_routes]\n"deepseek/flash" = []\n')
+    cfg = load_config(path=conf)
+    assert openrouter.create("DeepSeek/Flash:free", cfg).routing == ()
+
+
+def test_empty_reasoning_exhaustion_retries_once_with_headroom():
+    events = [
+        {"choices": [{"delta": {}, "finish_reason": "length"}]},
+        {"choices": [], "usage": {"prompt_tokens": 500, "completion_tokens": 600}},
+    ]
+    empty_body = "".join(f"data: {json.dumps(e)}\n\n" for e in events) + "data: [DONE]\n\n"
+    empty_resp = httpx.Response(200, text=empty_body, headers={"content-type": "text/event-stream"})
+    p = provider("vendor/thinking-model")
+    text, (first, second) = run(p, [empty_resp, sse('done "ok"')])
+    assert text == 'done "ok"'
+    assert first["max_tokens"] == 600
+    assert second["max_tokens"] == 600 + REASONING_HEADROOM
+    assert second["reasoning"] == {"effort": "low", "exclude": True}
+    # Empty response retry stays scoped to the instance and never poisons the global cache.
+    fresh = provider("vendor/thinking-model")
+    assert not fresh.reasoning_required
+
+
+def test_openrouter_provider_is_untrusted_in_cwd_config(monkeypatch, tmp_path):
+    from freefall.config import CWD_CONFIG_UNTRUSTED, _untrusted
+
+    assert "openrouter_provider" in CWD_CONFIG_UNTRUSTED
+    assert "openrouter_provider" not in _untrusted({"openrouter_provider": ["evil"]})
+
+
+def test_http_client_sets_60s_keepalive_expiry():
+    from freefall.providers import _http
+
+    async def check():
+        c = _http.client("https://openrouter.ai/api/v1")
+        assert c._transport._pool._keepalive_expiry == 60.0
+
+    asyncio.run(check())
+
+
+def test_configured_reasoning_effort_sends_effort_and_headroom(monkeypatch):
+    from freefall.config import Config
+    from freefall.providers import openrouter
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+    for effort, headroom in (("medium", 4096), ("high", 8192)):
+        p = openrouter.create("meta/muse-ember-1.1", Config(reasoning_effort=effort))
+        text, (body,) = run(p, [sse("done ok")])
+        assert text == "done ok"
+        assert body["reasoning"] == {"effort": effort, "exclude": True}
+        assert body["max_tokens"] == 600 + headroom
+        assert "reasoning_effort" not in body
+
+
+def test_configured_reasoning_effort_retries_without_reasoning_on_400(monkeypatch):
+    from freefall.config import Config
+    from freefall.providers import openrouter
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+    p = openrouter.create("vendor/no-reasoning-model", Config(reasoning_effort="high"))
+    unsupported = {"error": {"message": "reasoning parameter is not supported", "code": 400}}
+    text, (first, second) = run(p, [httpx.Response(400, json=unsupported), sse("click 1 2")])
+    assert text == "click 1 2"
+    assert first["reasoning"] == {"effort": "high", "exclude": True}
+    assert first["max_tokens"] == 600 + 8192
+    assert "reasoning" not in second
+    assert second["max_tokens"] == 600
+
+
+def test_cli_reasoning_effort_flag_and_serve_notes():
+    from freefall import cli
+
+    parser = cli.build_parser()
+    for cmd in ("serve", "run"):
+        for choice in ("off", "low", "medium", "high"):
+            args = parser.parse_args([cmd, "--reasoning-effort", choice])
+            cfg = cli._config_from_args(args)
+            expected = "" if choice == "off" else choice
+            assert cfg.reasoning_effort == expected
+    high_cfg = cli._config_from_args(parser.parse_args(["serve", "--reasoning-effort", "high"]))
+    assert "reasoning effort: high" in cli.serve_notes(high_cfg)
+
+
+def test_other_providers_honor_reasoning_effort(monkeypatch, tmp_path):
+    from freefall.config import Config
+    from freefall.providers import anthropic, chatgpt, deepseek, gemini, openai_responses
+
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-ds-test")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-oa-test")
+    monkeypatch.setenv("GEMINI_API_KEY", "gk-test")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+
+    ds_default = deepseek.create("deepseek-flash", Config()).payload([Message("user", "hi")], [], 600)
+    assert ds_default["thinking"] == {"type": "disabled"} and ds_default["max_tokens"] == 600
+    ds_high = deepseek.create("deepseek-flash", Config(reasoning_effort="high")).payload([Message("user", "hi")], [], 600)
+    assert ds_high["thinking"] == {"type": "enabled"} and ds_high["max_tokens"] == 600 + 8192
+    assert "reasoning_effort" not in ds_high
+
+    oa_default = openai_responses.create("gpt-6-luna", Config()).build_body([Message("user", "hi")], max_tokens=600)
+    assert "reasoning" not in oa_default and oa_default["max_output_tokens"] == 600
+    oa_high = openai_responses.create("gpt-6-luna", Config(reasoning_effort="high")).build_body(
+        [Message("user", "hi")], max_tokens=600
+    )
+    assert oa_high["reasoning"] == {"effort": "high"} and oa_high["max_output_tokens"] == 600 + 8192
+
+    gm_default = gemini.create("gemini-3.1-flash-lite", Config())
+    assert gm_default.thinking == {"thinkingLevel": "minimal"}
+    gm_high = gemini.create("gemini-3.1-flash-lite", Config(reasoning_effort="high"))
+    assert gm_high.thinking == {"thinkingLevel": "high"}
+    assert gemini.output_budget(600, gm_high.thinking) == 600 + 8192
+    gm_v2 = gemini.create("gemini-2.5-flash", Config(reasoning_effort="medium"))
+    assert gm_v2.thinking == {"thinkingBudget": 4096}
+    assert gemini.output_budget(600, gm_v2.thinking) == 600 + 4096
+
+    ant_default = anthropic.build_payload("claude-haiku-5-5", [Message("user", "hi")], [], 600)
+    assert "thinking" not in ant_default and ant_default["max_tokens"] == 600
+    ant_high = anthropic.build_payload(
+        "claude-haiku-5-5", [Message("user", "hi")], [], 600, thinking_budget=4096
+    )
+    assert ant_high["thinking"] == {"type": "enabled", "budget_tokens": 4096}
+    assert ant_high["max_tokens"] == 600 + 4096
+
+    monkeypatch.setattr(chatgpt, "find_codex", lambda _cfg: "/usr/bin/codex")
+    assert chatgpt.create("default", Config(data_dir=str(tmp_path))).effort == "low"
+    assert chatgpt.create("default", Config(data_dir=str(tmp_path), reasoning_effort="high")).effort == "high"

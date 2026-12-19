@@ -9,7 +9,7 @@ import uuid
 from contextlib import suppress
 from io import BytesIO
 
-from PIL import Image
+from PIL import Image, ImageChops, ImageStat
 from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
@@ -104,11 +104,20 @@ def stale(cmd, frame, latest, now):
     u, v = cmd.args.get("x2", x), cmd.args.get("y2", y)
     box = (min(x, u) - 8, min(y, v) - 8, max(x, u) + 9, max(y, v) + 9)
 
-    def pixels(f):
+    def crop_image(f):
         with Image.open(BytesIO(f.jpeg)) as im:
-            return im.crop(box).tobytes()
+            return im.convert("RGB").crop(box)
 
-    return pixels(frame) != pixels(latest)
+    old = crop_image(frame)
+    new = crop_image(latest)
+    if old.size != new.size:
+        return True
+    diff = ImageChops.difference(old, new)
+    stat = ImageStat.Stat(diff)
+    if max(e[1] for e in stat.extrema) == 0:
+        return False
+    # Ignore small JPEG compression artifacts while still catching localized high-contrast toggles.
+    return max(stat.mean) > 4.0 or max(e[1] for e in stat.extrema) > 40
 
 
 def _reported_name(name: str) -> str:
@@ -182,13 +191,16 @@ class WireGate(SafetyGate):
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
+        summary = " ".join(what.split())
+        if verdict.reason == "multiline text presses Return" and "presses return" not in summary.lower():
+            summary += " (presses Return)"
         approved = await s.request(
             key,
             "confirm.request",
             60,
             confirm_id=key,
             cmd_id=s.cmd_id,
-            summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
+            summary=summary + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
             countdown_s=60,
         )
         await s.label("Working")
@@ -274,8 +286,10 @@ class WireSink(Executor):
         # last await before a line is posted.
         self.stopping = lambda: False
         self.releasing = lambda: False
+        self.last_observed: dict[str, str] = {}
 
     async def execute(self, cmd, frame):
+        self.last_observed = {}
         s = self.s
         if self.scripted and not s.scripted_ok(s.mode):
             return ExecResult(cmd, error="dry_run_only")
@@ -365,6 +379,24 @@ class WireSink(Executor):
             display = observed.get("opened_app")
             if isinstance(display, str) and display.isprintable() and len(display) <= 256:
                 result.opened_app = display
+        if isinstance(observed, dict):
+            if s.mode == "background" and cmd.verb == "open" and result.opened_kind == "app":
+                s.last_background_app = cmd.args["text"]
+            elif s.mode == "background" and cmd.verb == "open" and result.opened_kind == "folder":
+                s.last_background_app = "Finder"
+            elif s.mode == "background" and cmd.verb in ("click", "double", "right", "triple", "drag", "el_click", "el_type") and not s.target_app:
+                s.last_background_app = None
+            elif s.mode == "background" and cmd.verb == "open" and result.opened_kind in ("url", "draft") and not s.target_app:
+                s.last_background_app = None
+            forwarded = {}
+            for key in ("via", "role", "title", "focused"):
+                val = observed.get(key)
+                if val is None:
+                    continue
+                cleaned = _clean_text(str(val))
+                if cleaned:
+                    forwarded[key] = cleaned[:80]
+            self.last_observed = forwarded
         return result
 
 
@@ -496,8 +528,6 @@ class SessionBrain(Brain):
         Also, a report counts only once it arrived FOCUS_REPORT_LAG_S after
         that line ran."""
         s = self.executor.s
-        if getattr(s, "state_t", 0.0) < getattr(s, "focus_moved_t", 0.0) + FOCUS_REPORT_LAG_S:
-            return None
         f = s.state.get("ax_focus")
         if not isinstance(f, dict):
             return None
@@ -505,6 +535,8 @@ class SessionBrain(Brain):
         if after < getattr(s, "focus_moved_serial", 0) or after > s.serial:
             # Older than the last focus move, or naming a command this
             # session never sent (c_999999999999): not a report to trust.
+            return None
+        if getattr(s, "state_t", 0.0) < getattr(s, "focus_moved_t", 0.0) + FOCUS_REPORT_LAG_S:
             return None
         role, title, context = (_clean_text(f.get(k)) for k in ("role", "title", "context"))
         if not role:
@@ -713,8 +745,8 @@ class SessionBrain(Brain):
                         self.table = await self.elements.wait_for(newest.seq, frame.width, frame.height)
                     t = self.clock.now()
                     await self._dispatch(cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame)
-                    last = self.timings[-1].extra
-                    if self.interrupted.is_set() or last["verdict"] == "deny" and not last.get("soft"):
+                    last = self.timings[-1].extra if self.timings else {}
+                    if self.interrupted.is_set() or last.get("verdict") == "deny" and not last.get("soft"):
                         break
             finally:
                 # MCP act, Live act and Insert end here, and the caller then goes

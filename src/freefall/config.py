@@ -83,6 +83,7 @@ CONFIG_PATHS = [
 CWD_CONFIG_UNTRUSTED = frozenset(
     {
         "base_urls",
+        "openrouter_provider",
         "openrouter_model_routes",
         "openrouter_prefer_latency",
         "keys",

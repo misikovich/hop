@@ -97,5 +97,7 @@ def test_error_after_transcription_does_not_blame_speech(session, text, action, 
     session.cfg.stt = f"fake:{text}"
     with patch.object(session, action, side_effect=RuntimeError("HTTP 503 private planner error")) as attempt:
         asyncio.run(session.listen(SPEECH))
-        attempt.assert_awaited_once()
-    session.emit.assert_awaited_once_with("error", code="audio", message=message)
+        assert attempt.await_count == 1
+    assert session.emit.await_args_list[-1].args == ("error",)
+    assert session.emit.await_args_list[-1].kwargs == {"code": "audio", "message": message}
+    assert session.emit.await_args_list[0].args == ("live.transcript",)

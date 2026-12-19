@@ -53,22 +53,36 @@ public final class CGEventPoster: EventPoster {
     static let windowUnderPointer = CGEventField(rawValue: 91)!
     static let windowThatCanHandle = CGEventField(rawValue: 92)!
 
-    /// The target app's on-screen window under `p`, else its frontmost normal window.
+    /// The target app's on-screen window under `p`, else its frontmost window.
+    /// Includes normal plus floating/popover/sheet/menu layers, excluding our own overlay windows.
     public static func windowID(pid: pid_t, at p: CGPoint) -> CGWindowID? {
         guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
             return nil
         }
-        var fallback: CGWindowID?
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let maxLayer = Int(CGWindowLevelForKey(.screenSaverWindow))
+        var normalHit: CGWindowID?
+        var anyHit: CGWindowID?
+        var normalFallback: CGWindowID?
+        var anyFallback: CGWindowID?
         for w in info {
-            guard (w[kCGWindowOwnerPID as String] as? pid_t) == pid, (w[kCGWindowLayer as String] as? Int) == 0,
-                let id = w[kCGWindowNumber as String] as? CGWindowID,
-                let b = w[kCGWindowBounds as String] as? [String: CGFloat]
+            guard let owner = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                  owner == pid, owner != ownPID,
+                  let layer = (w[kCGWindowLayer as String] as? NSNumber)?.intValue,
+                  layer >= 0 && layer < maxLayer,
+                  let id = (w[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+                  let b = w[kCGWindowBounds as String] as? [String: CGFloat]
             else { continue }
+            if let a = (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue, a <= 0 { continue }
             let r = CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0)
-            if r.contains(p) { return id }
-            if fallback == nil { fallback = id }
+            if r.contains(p) {
+                if layer == 0 && normalHit == nil { normalHit = id }
+                if anyHit == nil { anyHit = id }
+            }
+            if layer == 0 && normalFallback == nil { normalFallback = id }
+            if anyFallback == nil { anyFallback = id }
         }
-        return fallback
+        return normalHit ?? anyHit ?? normalFallback ?? anyFallback
     }
 
     func tag(_ ev: CGEvent, flags: UInt64) {
@@ -150,6 +164,10 @@ public final class CGEventPoster: EventPoster {
                 throw PostError.createFailed("scroll")
             }
             ev.location = point
+            if case .process(let pid) = target, let wid = Self.windowID(pid: pid, at: point) {
+                ev.setIntegerValueField(Self.windowUnderPointer, value: Int64(wid))
+                ev.setIntegerValueField(Self.windowThatCanHandle, value: Int64(wid))
+            }
             tag(ev, flags: e.flags)
             deliver(ev, target)
         }

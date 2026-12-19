@@ -3,6 +3,7 @@
 #
 #   scripts/install.sh            Python brain in .venv + Freefall.app (release build)
 #   scripts/install.sh --debug    faster debug build of the app
+#   scripts/install.sh --wake     include optional on-device wake word detection
 #   scripts/install.sh --brain    only the Python brain (no Swift build)
 #   scripts/install.sh --open     open Freefall.app when done
 #   FREEFALL_SIGNING=adhoc scripts/install.sh
@@ -26,9 +27,10 @@ OPEN=0
 for arg in "$@"; do
   case "$arg" in
     --debug) FREEFALL_CONFIG=debug; export FREEFALL_CONFIG ;;
+    --wake) FREEFALL_WAKE=1; export FREEFALL_WAKE ;;
     --brain) APP_BUILD=0 ;;
     --open) OPEN=1 ;;
-    -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
     *) echo "unknown option: $arg (see --help)"; exit 2 ;;
   esac
 done
@@ -40,6 +42,8 @@ START=$(date +%s)
 [ "$(uname -s)" = Darwin ] || fail "Freefall runs on macOS only."
 MACOS_MAJOR=$(sw_vers -productVersion | cut -d. -f1)
 [ "$MACOS_MAJOR" -ge 14 ] || fail "Freefall needs macOS 14 or newer (this Mac has $(sw_vers -productVersion))."
+ARCH=$(uname -m)
+[ "$ARCH" = arm64 ] || fail "Freefall is built for Apple silicon (arm64) only; this Mac is $ARCH. See GUIDE.md#intel-mac for manual build notes."
 
 # ---------------------------------------------------------------- Python brain
 step "Python brain (.venv)"
@@ -73,6 +77,10 @@ echo "    $("$VENV/bin/python" --version) at $VENV"
 TARGET="$ROOT"
 if "$VENV/bin/python" -c 'import sys; sys.exit(0 if (3, 12) <= sys.version_info[:2] < (3, 14) else 1)' 2>/dev/null; then
   TARGET="$ROOT[local-stt]"
+else
+  PY_VER="$("$VENV/bin/python" -c 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}")')"
+  echo "    note: Python $PY_VER is outside 3.12–3.13; skipping automatic local-stt wheels."
+  echo "          Use Python 3.12 or 3.13 (or install uv with one available) for on-device speech models."
 fi
 if [ -n "$UV" ]; then
   "$UV" pip install --quiet --python "$VENV/bin/python" -e "$TARGET"

@@ -35,20 +35,30 @@ def inputs(messages, images):
     return items
 
 
+_RESPONSES_HEADROOM = {"low": 2048, "medium": 4096, "high": 8192}
+
+
 class OpenAIResponses:
     supports_speculation = True
     supports_images = True
     supports_audio_in = False
 
-    def __init__(self, model="gpt-6-luna", *, api_key=None, base_url="https://api.openai.com/v1"):
+    def __init__(
+        self,
+        model="gpt-6-luna",
+        *,
+        api_key=None,
+        base_url="https://api.openai.com/v1",
+        reasoning_effort: str = "",
+    ):
         self.model = model
         self.name = f"openai:{model}"
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
+        self.reasoning_effort = (reasoning_effort or "").strip().lower()
 
-    async def stream(self, messages: list[Message], *, images=(), tools=(), max_tokens=800):
-        self.timing = StreamTiming()
-        body = {
+    def build_body(self, messages: list[Message], *, images=(), tools=(), max_tokens=800) -> dict:
+        body: dict = {
             "model": self.model,
             "input": inputs(messages, images),
             "stream": True,
@@ -57,8 +67,16 @@ class OpenAIResponses:
             # Keeps turns of one session on the same prompt-cache shard.
             "prompt_cache_key": prompt_cache_key(self.model, self.base_url, messages),
         }
+        if headroom := _RESPONSES_HEADROOM.get(self.reasoning_effort):
+            body["max_output_tokens"] = max_tokens + headroom
+            body["reasoning"] = {"effort": self.reasoning_effort}
         if tools:
             body["tools"] = [{"type": "function", **asdict(t)} for t in tools]
+        return body
+
+    async def stream(self, messages: list[Message], *, images=(), tools=(), max_tokens=800):
+        self.timing = StreamTiming()
+        body = self.build_body(messages, images=images, tools=tools, max_tokens=max_tokens)
         key = self.api_key or os.environ.get("OPENAI_API_KEY")
         if not key:
             raise ProviderError("no OpenAI API key (set OPENAI_API_KEY)")
@@ -133,4 +151,5 @@ def create(model, config):
         model,
         api_key=config.api_key("openai"),
         base_url=config.base_url("openai") or "https://api.openai.com/v1",
+        reasoning_effort=config.reasoning_effort,
     )

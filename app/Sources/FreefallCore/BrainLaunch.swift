@@ -435,6 +435,39 @@ public enum BrainLaunch {
         public static func staysLocal(brainReported: Bool?) -> Bool { brainReported == true }
     }
 
+    /// Optional reasoning effort passed to the local brain (`--reasoning-effort`).
+    /// `.off` omits the flag so every provider keeps its lowest-latency default.
+    public enum ReasoningEffort: String, Equatable, Sendable, CaseIterable {
+        case off = ""
+        case low = "low"
+        case medium = "medium"
+        case high = "high"
+
+        public static let activeCases: [ReasoningEffort] = [.low, .medium, .high]
+
+        public var isEnabled: Bool { self != .off }
+
+        public var title: String {
+            switch self {
+            case .off: return "Off"
+            case .low: return "Low"
+            case .medium: return "Medium"
+            case .high: return "High"
+            }
+        }
+
+        /// Safe parse from stored defaults so an unexpected value can never inject a flag.
+        public static func fromStored(_ raw: String?) -> ReasoningEffort {
+            guard let v = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                  let parsed = ReasoningEffort(rawValue: v) else { return .off }
+            return parsed
+        }
+
+        public var serveArguments: [String] {
+            isEnabled ? ["--reasoning-effort", rawValue] : []
+        }
+    }
+
     /// Pick the command: the brain bundled in the app (DMG build), then the
     /// recorded venv Python, then the venv next to the app, then `uv run` in
     /// the repo. `exists` is injected for tests. The model goes as

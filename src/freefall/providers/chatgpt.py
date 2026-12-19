@@ -954,9 +954,10 @@ class ChatGPTProvider:
 
 def create(model: str, config: Any) -> ChatGPTProvider:
     data_dir = Path(getattr(config, "data_dir", "") or Path.home() / ".freefall").expanduser()
+    configured = (getattr(config, "reasoning_effort", "") or "").strip().lower()
     return ChatGPTProvider(
         model,
         codex_bin=find_codex(config),
         workdir=str(data_dir / "chatgpt-workdir"),
-        effort=getattr(config, "codex_effort", "low"),
+        effort=configured if configured in {"low", "medium", "high"} else getattr(config, "codex_effort", "low"),
     )

@@ -126,6 +126,21 @@ def test_url_is_not_compared_to_the_frontmost_app_name():
     assert not backend.posted
 
 
+def test_local_extensions_localhost_and_www_normalization():
+    from freefall.open_links import web_link_key
+
+    local_names = [
+        "script.py", "app.js", "main.ts", "view.tsx", "mod.rs", "main.go",
+        "run.sh", "data.json", "pic.png", "App.swift", "conf.plist",
+    ]
+    for name in local_names:
+        assert instant.match("open " + name) == instant.Intent("open", text=name)
+    assert instant.match("open localhost:3000") == instant.Intent("open", text="http://localhost:3000")
+    assert instant.match("open 127.0.0.1:8080/health") == instant.Intent("open", text="http://127.0.0.1:8080/health")
+    assert web_link_key("https://www.Example.com:443") == "https://example.com/"
+    assert web_link_key("https://example.com/") == "https://example.com/"
+
+
 def test_wire_opens_without_planner_and_refuses_unknown_scheme():
     async def run():
         async with client("dry-run", decider="local") as (ws, session):

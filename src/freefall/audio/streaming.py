@@ -16,10 +16,12 @@ transcription.
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
 import base64
 import json
 import ssl
 import time
+from collections.abc import Awaitable, Callable
 from urllib.parse import urlencode
 
 import certifi
@@ -59,9 +61,13 @@ class OpenAIRealtimeTranscription(OpenAITranscription):
         finally:
             self.model = model
 
-    def streaming_turn(self, rate: int = 24000) -> OpenAIStreamingTurn:
+    def streaming_turn(
+        self,
+        rate: int = 24000,
+        on_partial: Callable[[str], Awaitable[None]] | None = None,
+    ) -> OpenAIStreamingTurn:
         """A streaming turn for one push-to-talk recording."""
-        return OpenAIStreamingTurn(self, rate)
+        return OpenAIStreamingTurn(self, rate, on_partial=on_partial)
 
 
 class OpenAIStreamingTurn:
@@ -71,9 +77,15 @@ class OpenAIStreamingTurn:
     the transcript, or None when the caller should transcribe in batch.
     """
 
-    def __init__(self, stt: OpenAIRealtimeTranscription, rate: int = 24000):
+    def __init__(
+        self,
+        stt: OpenAIRealtimeTranscription,
+        rate: int = 24000,
+        on_partial: Callable[[str], Awaitable[None]] | None = None,
+    ):
         self.stt = stt
         self.rate = rate
+        self.on_partial = on_partial
         self.stats = EarlyStats()
         self.partial = ""
         self.error: BaseException | None = None
@@ -122,13 +134,15 @@ class OpenAIStreamingTurn:
         queue = self._queue
         assert queue is not None
         async with asyncio.timeout(10):
-            async with connect(
+            ws = await connect(
                 url,
                 ssl=ssl_ctx,
                 additional_headers={"Authorization": f"Bearer {key}"},
                 proxy=ws_proxy(url),
                 max_size=8 << 20,
-            ) as ws:
+            )
+        try:
+            async with asyncio.timeout(10):
                 # Wait for the socket's opening event, then configure the
                 # transcription session with manual turn commits.
                 event = await self._recv(ws, 10)
@@ -136,6 +150,9 @@ class OpenAIStreamingTurn:
                     raise RuntimeError("realtime session error")
                 while event.get("type") not in ("session.created", "session.updated"):
                     event = await self._recv(ws, 10)
+                transcription: dict[str, object] = {"model": self.stt.realtime_model}
+                if self.stt.language:
+                    transcription["language"] = self.stt.language
                 await ws.send(
                     json.dumps(
                         {
@@ -145,7 +162,7 @@ class OpenAIStreamingTurn:
                                 "audio": {
                                     "input": {
                                         "format": {"type": "audio/pcm", "rate": self.rate},
-                                        "transcription": {"model": self.stt.realtime_model},
+                                        "transcription": transcription,
                                         "turn_detection": None,
                                     }
                                 },
@@ -157,66 +174,74 @@ class OpenAIStreamingTurn:
                     event = await self._recv(ws, 10)
                     if event.get("type") == "session.updated":
                         break
-                # Stream the audio as it arrives; an odd trailing byte of a
-                # PCM16 frame is carried to the next chunk.
-                odd = b""
-                while True:
-                    chunk = await queue.get()
-                    if chunk is None:
-                        break
-                    data = odd + chunk
-                    if len(data) % 2:
-                        data, odd = data[:-1], data[-1:]
-                    else:
-                        odd = b""
-                    if not data:
-                        continue
-                    await ws.send(
-                        json.dumps(
-                            {
-                                "type": "input_audio_buffer.append",
-                                "audio": base64.b64encode(data).decode("ascii"),
-                            }
-                        )
+            # Stream the audio as it arrives (no 10 s timeout across the whole utterance);
+            # an odd trailing byte of a PCM16 frame is carried to the next chunk.
+            odd = b""
+            while True:
+                chunk = await queue.get()
+                if chunk is None:
+                    break
+                data = odd + chunk
+                if len(data) % 2:
+                    data, odd = data[:-1], data[-1:]
+                else:
+                    odd = b""
+                if not data:
+                    continue
+                await ws.send(
+                    json.dumps(
+                        {
+                            "type": "input_audio_buffer.append",
+                            "audio": base64.b64encode(data).decode("ascii"),
+                        }
                     )
-                if odd:
-                    await ws.send(
-                        json.dumps(
-                            {
-                                "type": "input_audio_buffer.append",
-                                "audio": base64.b64encode(odd).decode("ascii"),
-                            }
-                        )
+                )
+            if odd:
+                await ws.send(
+                    json.dumps(
+                        {
+                            "type": "input_audio_buffer.append",
+                            "audio": base64.b64encode(odd).decode("ascii"),
+                        }
                     )
-                await ws.send(json.dumps({"type": "input_audio_buffer.commit"}))
-                item_id: str | None = None
-                partials: dict[str, list[str]] = {}
-                completed: dict[str, str] = {}
-                failed: dict[str, object] = {}
-                while True:
-                    event = await self._recv(ws, 30)
-                    kind = event.get("type")
-                    if kind == "input_audio_buffer.committed":
-                        item_id = event.get("item_id") or None
-                        for delta in partials.get(item_id or "", []):
+                )
+            await ws.send(json.dumps({"type": "input_audio_buffer.commit"}))
+            item_id: str | None = None
+            partials: dict[str, list[str]] = {}
+            completed: dict[str, str] = {}
+            failed: dict[str, object] = {}
+            while True:
+                event = await self._recv(ws, 30)
+                kind = event.get("type")
+                if kind == "input_audio_buffer.committed":
+                    item_id = event.get("item_id") or None
+                    buffered = partials.get(item_id or "", [])
+                    if buffered:
+                        self.partial += "".join(buffered)
+                        if self.on_partial is not None:
+                            await self.on_partial(self.partial)
+                elif kind == "conversation.item.input_audio_transcription.delta":
+                    delta = event.get("delta")
+                    if isinstance(delta, str):
+                        if event.get("item_id") == item_id:
                             self.partial += delta
-                    elif kind == "conversation.item.input_audio_transcription.delta":
-                        delta = event.get("delta")
-                        if isinstance(delta, str):
-                            if event.get("item_id") == item_id:
-                                self.partial += delta
-                            else:
-                                partials.setdefault(str(event.get("item_id")), []).append(delta)
-                    elif kind == "conversation.item.input_audio_transcription.completed":
-                        completed[str(event.get("item_id"))] = event.get("transcript") or ""
-                    elif kind == "conversation.item.input_audio_transcription.failed":
-                        failed[str(event.get("item_id"))] = event.get("error")
-                    if item_id in failed and item_id is not None:
-                        raise RuntimeError("realtime transcription failed")
-                    if item_id in completed and item_id is not None:
-                        return str(completed[item_id])
-                    if item_id is None and len(completed) == 1 and len(failed) == 0:
-                        return str(next(iter(completed.values())))
+                            if self.on_partial is not None:
+                                await self.on_partial(self.partial)
+                        else:
+                            partials.setdefault(str(event.get("item_id")), []).append(delta)
+                elif kind == "conversation.item.input_audio_transcription.completed":
+                    completed[str(event.get("item_id"))] = event.get("transcript") or ""
+                elif kind == "conversation.item.input_audio_transcription.failed":
+                    failed[str(event.get("item_id"))] = event.get("error")
+                if item_id in failed and item_id is not None:
+                    raise RuntimeError("realtime transcription failed")
+                if item_id in completed and item_id is not None:
+                    return str(completed[item_id])
+                if item_id is None and len(completed) == 1 and len(failed) == 0:
+                    return str(next(iter(completed.values())))
+        finally:
+            with suppress(Exception):
+                await ws.close()
 
     async def take(self) -> str | None:
         task = self._task

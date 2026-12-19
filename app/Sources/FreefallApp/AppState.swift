@@ -199,7 +199,13 @@ final class AppState: ObservableObject {
     @Published var showBuddy: Bool { didSet { defaults.set(showBuddy, forKey: "showBuddy"); overlay.model.visible = showBuddy } }
     @Published var followCursor: Bool { didSet { defaults.set(followCursor, forKey: "followCursor"); overlay.model.followPointer = followCursor } }
     @Published var speed: Double { didSet { defaults.set(speed, forKey: "speed") } }
-    @Published var letModelSeeFreefall: Bool { didSet { defaults.set(letModelSeeFreefall, forKey: "seeFreefall") } }
+    @Published var letModelSeeFreefall: Bool {
+        didSet {
+            defaults.set(letModelSeeFreefall, forKey: "seeFreefall")
+            overlay.setVisibleToCapture(letModelSeeFreefall)
+            captureChanged(oldValue != letModelSeeFreefall)
+        }
+    }
     /// Drawings (Settings > General): the model may draw on screen, sees its
     /// own drawings in the frames (on by default, so it can check them), and
     /// the companion glides at this speed.
@@ -242,6 +248,14 @@ final class AppState: ObservableObject {
     var showDisclosure: () -> Void = {}
 
     @Published var autoStartBrain: Bool { didSet { defaults.set(autoStartBrain, forKey: "autoStartBrain") } }
+    /// Optional model reasoning effort for the local brain (Settings > Models).
+    @Published var reasoningEffort: BrainLaunch.ReasoningEffort {
+        didSet { defaults.set(reasoningEffort.rawValue, forKey: "reasoningEffort") }
+    }
+    /// Remembers the chosen non-off level when toggling Extra reasoning off and back on.
+    @Published var lastReasoningEffort: BrainLaunch.ReasoningEffort {
+        didSet { defaults.set(lastReasoningEffort.rawValue, forKey: "lastReasoningEffort") }
+    }
     /// Settings > Startup: check GitHub for a signed newer release once a day.
     /// Off by default: until it is on, or the user clicks "Check for Updates...",
     /// Freefall makes no update request. It only tells; it never downloads by itself.
@@ -266,6 +280,7 @@ final class AppState: ObservableObject {
 
     // Spoken replies (Settings > Voice). Applied to the next session.
     @Published var voiceOn: Bool { didSet { defaults.set(voiceOn, forKey: "voiceOn"); speechChanged() } }
+    @Published var earconsEnabled: Bool { didSet { defaults.set(earconsEnabled, forKey: "earconsEnabled") } }
     @Published var voiceEngine: SpeechSettings.Engine { didSet { defaults.set(voiceEngine.rawValue, forKey: "voiceEngine"); speechChanged() } }
     @Published var voiceName: String { didSet { defaults.set(voiceName, forKey: "voiceName"); speechChanged() } }
     @Published var voiceRate: Double { didSet { defaults.set(voiceRate, forKey: "voiceRate"); speechChanged() } }
@@ -355,6 +370,7 @@ final class AppState: ObservableObject {
     @Published var status: ConnectionStatus = .off
     @Published var label: BuddyState = .idle
     @Published var tasks: [TaskRecord] = []
+    @Published var openHistoryTaskID: String?
     @Published var draft = ""
     @Published var listening = false
     /// This listening turn came from the mic button and sends on a pause.
@@ -362,6 +378,8 @@ final class AppState: ObservableObject {
     @Published var wakeEnabled = false
     @Published var wakePhrase: String
     @Published var wakeStatus = WakeStatus.off
+    var ttsQuietUntil: Double = 0
+    var wakeAwaitingTranscript = false
     var requestingWakeMic = false
     var wakeRun: WakeRun?
     var wakeBlocked = Set<String>()
@@ -444,15 +462,22 @@ final class AppState: ObservableObject {
     }
     /// Writes what the app found for `freefall-client doctor`; replaced in tests so no file is written.
     var recordReadiness: (InputReadiness.Status) -> Void = { InputReadiness.write($0) }
+    /// Saves task history; replaced in tests so no file is written.
+    var saveHistory: ([TaskRecord], String?) -> Void = HistoryStore.save
     /// `--self-test` sessions: no screen capture (plain gray frames instead),
     /// no input tap, no Drop flight and no voice, so its dry run asks for no
     /// permission, records nothing, draws nothing on screen and stays silent.
     var quietSessions = false
+    static let maxPendingTalkChunks = 125
     var pendingText: [PendingText] = []
+    var pendingTalkChunks: [Data] = []
     var forcedMode: InputMode?
+    private var replayActive = false
+    private var replayTaskID: String?
     var session: ClientSession?
     let mic: any MicrophoneStreaming
     var audioSeq: UInt32 = 0
+    private let audioStateLock = NSLock()
     /// Monotonic clock for the microphone arrival watchdog; replaced in tests.
     var audioClock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     /// Runs repeated audio arrival checks while capture is active; returns a
@@ -529,7 +554,7 @@ final class AppState: ObservableObject {
         }
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
-        let storedCountdown = d.object(forKey: "countdown") as? Int ?? 3
+        let storedCountdown = d.object(forKey: "countdown") as? Int ?? 10
         countdown = min(10, max(1, storedCountdown))
         showBuddy = d.object(forKey: "showBuddy") as? Bool ?? true
         followCursor = d.object(forKey: "followCursor") as? Bool ?? false
@@ -545,11 +570,16 @@ final class AppState: ObservableObject {
         speechModel = LocalSpeechModel.named(d.string(forKey: "speechModel"))?.id ?? ""
         liveProvider = LiveProviders.forApp(d.string(forKey: "liveProvider"))
         autoStartBrain = d.object(forKey: "autoStartBrain") as? Bool ?? true
+        let loadedEffort = BrainLaunch.ReasoningEffort.fromStored(d.string(forKey: "reasoningEffort"))
+        let savedLast = BrainLaunch.ReasoningEffort.fromStored(d.string(forKey: "lastReasoningEffort"))
+        reasoningEffort = loadedEffort
+        lastReasoningEffort = loadedEffort.isEnabled ? loadedEffort : (savedLast.isEnabled ? savedLast : .medium)
         updateDaily = d.bool(forKey: "updateDailyCheck")  // off unless turned on
         voiceLocal = d.bool(forKey: "voiceLocal")
         voiceLanguage = d.string(forKey: "voiceLanguage") ?? ""
         // Answers are written on screen; speaking them is opt-in (off until turned on).
         voiceOn = d.object(forKey: "voiceOn") as? Bool ?? false
+        earconsEnabled = d.object(forKey: "earconsEnabled") as? Bool ?? true
         voiceEngine = SpeechSettings.Engine(rawValue: d.string(forKey: "voiceEngine") ?? "") ?? .system  // cloud is opt-in
         voiceName = d.string(forKey: "voiceName") ?? ""
         voiceRate = d.object(forKey: "voiceRate") as? Double ?? 0.5
@@ -567,8 +597,13 @@ final class AppState: ObservableObject {
         }
         if talkMoved { talkMovedNote = SystemShortcuts.movedNote() }
         Theme.Buddy.speed = cursorSpeed  // didSet does not run in init
+        overlay.setVisibleToCapture(letModelSeeFreefall)
         overlay.drawing.setVisibleToModel(drawingsVisible)
         if !drawingOn { overlay.drawing.store.setPaused(true) }
+        overlay.model.onConfirmRequested = { [weak self] in
+            guard let self else { return }
+            Earcon.play(.confirm, enabled: self.earconsEnabled && !self.quietSessions)
+        }
     }
 
     /// macOS's own shortcut table and enabled keyboards (read-only preferences).
@@ -586,7 +621,24 @@ final class AppState: ObservableObject {
     /// The voice is set to stay on this Mac: the Whisper server or a speech
     /// model downloaded in Settings > Voice. Live, which streams the mic, stays off.
     var voiceKeptLocal: Bool { voiceLocal || !speechModel.isEmpty }
-    var brainArguments: [String] { BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments }
+    var brainArguments: [String] {
+        BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments
+            + reasoningEffort.serveArguments
+    }
+
+    func setReasoningEnabled(_ on: Bool) {
+        let next: BrainLaunch.ReasoningEffort = on ? (lastReasoningEffort.isEnabled ? lastReasoningEffort : .medium) : .off
+        guard next != reasoningEffort else { return }
+        reasoningEffort = next
+        brainSettingsChanged()
+    }
+
+    func setReasoningEffort(_ effort: BrainLaunch.ReasoningEffort) {
+        if effort.isEnabled { lastReasoningEffort = effort }
+        guard effort != reasoningEffort else { return }
+        reasoningEffort = effort
+        brainSettingsChanged()
+    }
 
     /// What the connected brain says about its speech-to-text
     /// (`session.created.voice_local`); nil before it says so or for an older brain.
@@ -932,6 +984,12 @@ final class AppState: ObservableObject {
 
     func failPending(_ why: String) {
         pendingText.removeAll()
+        clearPendingTalkChunks()
+        if replayActive {
+            replayActive = false
+            replayTaskID = nil
+            forcedMode = nil
+        }
         if firstLook {
             firstLookState = .failed(why)
             endFirstLook()
@@ -1019,6 +1077,7 @@ final class AppState: ObservableObject {
                 s.close()
                 self.session = nil
                 self.status = .off
+                self.clearPendingTalkChunks()
                 if self.live { self.endLive(notify: false) }
                 self.needsDisclosure = true
                 self.showDisclosure()
@@ -1030,6 +1089,16 @@ final class AppState: ObservableObject {
             let queued = self.pendingText
             self.pendingText.removeAll()
             queued.forEach { self.session?.sendText($0.text, replay: $0.replay) }
+            let bufferedAudio = self.takePendingTalkChunks()
+            if !bufferedAudio.isEmpty {
+                s.beginTalk()
+                for chunk in bufferedAudio {
+                    s.sendAudio(chunk, seq: self.nextAudioSeq())
+                }
+                if !self.listening && !self.live {
+                    s.endAudio()
+                }
+            }
             if self.reconnectAttempt > 0 {  // back after a drop: say so
                 self.reconnectAttempt = 0
                 self.notify(.reconnected, state: .done)
@@ -1053,6 +1122,7 @@ final class AppState: ObservableObject {
             // a session refused before it opened (Drive without Input
             // Monitoring) would only fail again.
             let lost = self.status == .connected || self.reconnectAttempt > 0
+            self.wakeAwaitingTranscript = false
             self.suspendWake(cancel: false)
             self.status = .unreachable(why)
             self.failPending(why)
@@ -1068,7 +1138,13 @@ final class AppState: ObservableObject {
             self?.demoSaid = text
             self?.showAnswer(text)
         }
-        s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
+        s.events.label = { [weak self] l in
+            let next = BuddyState(label: l.label)
+            self?.label = next
+            if next != .thinking && next != .listening {
+                self?.wakeAwaitingTranscript = false
+            }
+        }
         // The companion shows the brain's resting Listening only while the
         // mic is open; the stall stop (`checkMicrophoneAudio`) closes it too.
         s.microphoneOpen = { [weak self] in self.map { $0.listening || $0.live } ?? false }
@@ -1078,6 +1154,7 @@ final class AppState: ObservableObject {
             self?.commandDone(c, out)
         }
         s.events.error = { [weak self] e in
+            self?.wakeAwaitingTranscript = false
             if e.code == "insert" || e.code == "bad_event" { self?.insertFinished(ok: false, dryRun: false) }
             // The overlay shows the short line (ClientSession); when that
             // line could not say it all, the card has the whole reason.
@@ -1241,8 +1318,59 @@ final class AppState: ObservableObject {
         connect()
     }
 
+    /// Replays a History task title in Dry-run without permanently changing
+    /// the user's preferred input mode.
+    func replayDryRun(_ title: String) {
+        let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        if effectiveMode == .dryRun, status == .connected, disclosureAccepted {
+            ask(t, replay: true)
+            return
+        }
+        guard disclosureAccepted else {
+            needsDisclosure = true
+            showDisclosure()
+            return
+        }
+        replayActive = true
+        replayTaskID = nil
+        forcedMode = .dryRun
+        pendingText = [PendingText(text: t, replay: true)]
+        connect()
+    }
+
+    func selectHistoryTask(_ id: String) {
+        openHistoryTaskID = id
+    }
+
+    func deleteTask(id: String) {
+        tasks.removeAll { $0.id == id }
+        if openHistoryTaskID == id { openHistoryTaskID = nil }
+        saveHistory(tasks, brainSession)
+    }
+
+    func clearHistory() {
+        if status == .connected, let brainSession {
+            let prefix = TaskBook.run(session: brainSession, task: "")
+            tasks.removeAll { !($0.state == "active" && ($0.run?.hasPrefix(prefix) ?? false)) }
+        } else {
+            tasks.removeAll()
+        }
+        if let id = openHistoryTaskID, !tasks.contains(where: { $0.id == id }) {
+            openHistoryTaskID = nil
+        }
+        saveHistory(tasks, brainSession)
+    }
+
     func stop() {
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
+        clearPendingTalkChunks()
+        wakeAwaitingTranscript = false
+        if replayActive {
+            replayActive = false
+            replayTaskID = nil
+            forcedMode = nil
+        }
         session?.userStop()
         cancelFirstLook("Stopped before it finished.")
     }
@@ -1252,6 +1380,39 @@ final class AppState: ObservableObject {
         guard firstLook else { return }
         firstLookState = .failed(why)
         endFirstLook()
+    }
+
+    // MARK: - Audio sequencing and buffering
+
+    func nextAudioSeq() -> UInt32 {
+        audioStateLock.lock()
+        defer { audioStateLock.unlock() }
+        audioSeq &+= 1
+        return audioSeq
+    }
+
+    func enqueuePendingTalkChunk(_ chunk: Data) {
+        audioStateLock.lock()
+        pendingTalkChunks.append(chunk)
+        if pendingTalkChunks.count > Self.maxPendingTalkChunks {
+            pendingTalkChunks.removeFirst(pendingTalkChunks.count - Self.maxPendingTalkChunks)
+        }
+        audioStateLock.unlock()
+    }
+
+    func clearPendingTalkChunks() {
+        audioStateLock.lock()
+        pendingTalkChunks.removeAll()
+        audioStateLock.unlock()
+    }
+
+    func takePendingTalkChunks() -> [Data] {
+        audioStateLock.lock()
+        defer { audioStateLock.unlock() }
+        guard !pendingTalkChunks.isEmpty else { return [] }
+        let out = Array(pendingTalkChunks.suffix(Self.maxPendingTalkChunks))
+        pendingTalkChunks.removeAll()
+        return out
     }
 
     // MARK: - Microphone audio arrival
@@ -1278,12 +1439,27 @@ final class AppState: ObservableObject {
             let current = self.audioGeneration
             self.audioWatchLock.unlock()
             guard current == gen else { return }
-            if requiresLive && !self.live { return }
-            self.audioSeq &+= 1
-            self.session?.sendAudio(c, seq: self.audioSeq)
-            self.noteAudio(gen, at: self.audioClock())
-            if let endpoint, let verdict = endpoint.feed(c) {
-                DispatchQueue.main.async { [weak self] in self?.talkEnded(verdict, generation: gen) }
+            let deliver = { [weak self] in
+                guard let self else { return }
+                self.audioWatchLock.lock()
+                let stillCurrent = self.audioGeneration == gen
+                self.audioWatchLock.unlock()
+                guard stillCurrent else { return }
+                if requiresLive && !self.live { return }
+                if let session = self.session, self.status == .connected {
+                    session.sendAudio(c, seq: self.nextAudioSeq())
+                } else if !requiresLive {
+                    self.enqueuePendingTalkChunk(c)
+                }
+                self.noteAudio(gen, at: self.audioClock())
+                if let endpoint, let verdict = endpoint.feed(c) {
+                    DispatchQueue.main.async { [weak self] in self?.talkEnded(verdict, generation: gen) }
+                }
+            }
+            if Thread.isMainThread {
+                deliver()
+            } else {
+                DispatchQueue.main.async(execute: deliver)
             }
         }
         stopAudioWatch?()
@@ -1467,7 +1643,9 @@ final class AppState: ObservableObject {
         endAudioCapture()
         listening = false
         handsFreeTalk = false
-        session?.endAudio()
+        if status == .connected {
+            session?.endAudio()
+        }
         overlay.model.set(state: .thinking)
         armWake()
     }
@@ -1481,6 +1659,7 @@ final class AppState: ObservableObject {
     }
 
     func showAnswer(_ text: String) {
+        wakeAwaitingTranscript = false
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty, forcedMode == nil else { return }  // the first-run dry run shows its own result
         answer = t
@@ -1490,6 +1669,7 @@ final class AppState: ObservableObject {
 
     /// What went wrong, in full, in the answer card ("What happened").
     func showProblem(_ text: String) {
+        wakeAwaitingTranscript = false
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
         answer = t
@@ -1650,6 +1830,7 @@ final class AppState: ObservableObject {
     // MARK: - Task bookkeeping
 
     func taskUpdated(_ t: TaskUpdated) {
+        wakeAwaitingTranscript = false
         TaskBook.update(t, session: brainSession, mode: effectiveMode.rawValue, in: &tasks)
         if t.state == "done", let plan = t.routine {
             offerRoutine(plan: plan, title: t.title)
@@ -1659,7 +1840,16 @@ final class AppState: ObservableObject {
            rememberedTaskIDs.insert(t.task_id).inserted {
             remember(task: t.title)
         }
-        HistoryStore.save(tasks, session: brainSession)
+        saveHistory(tasks, brainSession)
+        if replayActive {
+            if replayTaskID == nil { replayTaskID = t.task_id }
+            if t.task_id == replayTaskID, t.state == "done" || t.state == "stopped" {
+                replayActive = false
+                replayTaskID = nil
+                forcedMode = nil
+                if mode != .dryRun { connect() }
+            }
+        }
         demoProgress(t)
     }
 
@@ -1677,7 +1867,7 @@ final class AppState: ObservableObject {
         tasks[i].steps[j].act = c.disp
         tasks[i].steps[j].app = c.app
         tasks[i].steps[j].check = c.fb
-        HistoryStore.save(tasks, session: brainSession)
+        saveHistory(tasks, brainSession)
     }
 }
 

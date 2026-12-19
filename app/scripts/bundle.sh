@@ -146,7 +146,7 @@ plutil -lint "$OUT/Freefall.app/Contents/Info.plist" "$OUT/FixtureApp.app/Conten
 echo "==> done: $OUT/Freefall.app $OUT/FixtureApp.app $OUT/freefall-client"
 if [ -z "$SIGN_ID" ]; then
   echo "    signing: ad hoc. Each rebuild drops macOS permissions (Screen Recording, Accessibility, Microphone)."
-  echo "    make app signs with a stable identity so they stay; FREEFALL_SIGN_ID signs with a Developer ID (docs/app.md)."
+  echo "    make app signs with a stable identity so they stay; FREEFALL_SIGN_ID signs with a Developer ID (GUIDE.md#the-macos-app)."
 elif [ "$SIGNING" = stable ] && [ "$SIGNED_WITH" != "the identity in FREEFALL_SIGN_ID" ]; then
   echo "    signing: $SIGNED_WITH."
   echo "    Why: macOS ties Screen Recording, Accessibility and Microphone to the signature, so with a stable"

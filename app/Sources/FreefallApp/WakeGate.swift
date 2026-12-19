@@ -10,6 +10,10 @@ final class WakeGate {
 
     private let detector: WakeDetecting
     private static let blockMS = 40
+    private static let historyLimit = 20  // 800 ms look-back / pre-roll ring
+    private static let noiseEscapeMS = 1800
+    private static let noiseEscapeDB = 10.0
+    private static let noiseSteadyDB = 6.0
     private var history: [Data] = []
     private var tail = 0
     private var turn = false
@@ -19,6 +23,11 @@ final class WakeGate {
     private var quiet = 0
     private var cooldown = 0
     private var floorDB = -65.0
+    private var peakDB = -120.0
+    private var steadyMS = 0
+    private var steadyLo = 0.0
+    private var steadyHi = 0.0
+    private(set) var didSelfReset = false
 
     init(_ detector: WakeDetecting) { self.detector = detector }
 
@@ -34,6 +43,10 @@ final class WakeGate {
 
     /// No frames from the old stream survive cancellation.
     func reset() {
+        reset(selfReset: false)
+    }
+
+    private func reset(selfReset: Bool) {
         detector.reset()
         history.removeAll()
         tail = 0
@@ -43,6 +56,23 @@ final class WakeGate {
         voiced = 0
         quiet = 0
         cooldown = 800
+        peakDB = -120.0
+        steadyMS = 0
+        steadyLo = 0.0
+        steadyHi = 0.0
+        didSelfReset = selfReset
+    }
+
+    private func adaptFloor(_ db: Double, rate: Double = 0.05, maxStep: Double = 0.2) {
+        let effectiveRate = db < floorDB ? max(rate, 0.18) : rate
+        let delta = min(maxStep, effectiveRate * (db - floorDB))
+        // Allow faster downward recovery after audio stops; cap upward drift at -46 dB
+        // unless steady-noise escape already lifted floorDB higher.
+        if delta >= 0 {
+            floorDB = max(-70, min(max(-46, floorDB), floorDB + delta))
+        } else {
+            floorDB = max(-70, floorDB + delta)
+        }
     }
 
     func feed(_ data: Data, emit: (Event) -> Void) {
@@ -50,30 +80,46 @@ final class WakeGate {
         guard data.count == 1920 else { return }
         if cooldown > 0 { cooldown -= Self.blockMS; return }
         if turn { command(data, emit: emit); return }
+        didSelfReset = false
 
         let db = Self.db(data)
         // Follow a rising room noise floor slowly, without chasing the loud
         // syllables of the wake phrase. Recover quickly when a fan turns off.
-        floorDB = min(-46, max(-70, floorDB + min(0.2, 0.05 * (db - floorDB))))
-        // Keep just 400 ms locally. A quiet room does no neural inference.
+        adaptFloor(db)
+        // Keep 800 ms locally so Zipformer's chunk latency never clips the first syllable.
         history.append(data)
-        if history.count > 10 { history.removeFirst() }
-        let loud = db > max(-53, floorDB + 8)
+        if history.count > Self.historyLimit { history.removeFirst() }
+        let loud = db > max(-55, floorDB + 6)
+        var hit: TimeInterval?
         if tail == 0 {
             guard loud else { return }
             // Feed the start of a soft consonant to the spotter as well.
-            for prior in history.dropLast() { _ = detector.feed(prior) }
+            let priors = Array(history.dropLast())
+            for (idx, prior) in priors.enumerated() {
+                if let replayHit = detector.feed(prior) {
+                    // Shift timestamp forward by the remaining buffered blocks including `data`.
+                    let laterBlocks = priors.count - idx
+                    hit = replayHit + Double(laterBlocks * Self.blockMS) / 1000
+                    break
+                }
+            }
         }
-        if loud { tail = 680 } else { tail -= Self.blockMS }
-        guard let behind = detector.feed(data) else {
+        if loud { tail = 1600 } else { tail -= Self.blockMS }
+        let behind: TimeInterval?
+        if let hit {
+            behind = hit
+        } else {
+            behind = detector.feed(data)
+        }
+        guard let behind else {
             if tail == 0 { detector.reset() }
             return
         }
 
         // The final phone may have been decoded several frames late. The
         // model's timestamps can also restart within a long utterance. Bound
-        // the look-back to 400 ms regardless of what the decoder reports.
-        let blocks = min(10, max(0, Int((behind * 1000 / Double(Self.blockMS)).rounded())))
+        // the look-back to 800 ms regardless of what the decoder reports.
+        let blocks = min(Self.historyLimit, max(0, Int((behind * 1000 / Double(Self.blockMS)).rounded())))
         let initial = history.suffix(blocks)
         history.removeAll()
         detector.reset()
@@ -84,29 +130,63 @@ final class WakeGate {
 
     private func command(_ data: Data, emit: (Event) -> Void) {
         elapsed += Self.blockMS
-        let speech = Self.db(data) > max(-46, floorDB + 12)
+        let db = Self.db(data)
+        let speech = db > max(-52, floorDB + 7)
+        if !speech {
+            adaptFloor(db, maxStep: 0.1)
+        }
         if !streaming {
             history.append(data)
-            if history.count > 10 { history.removeFirst() }
-            voiced = speech ? voiced + Self.blockMS : 0
+            if history.count > Self.historyLimit { history.removeFirst() }
+            if speech {
+                voiced += Self.blockMS
+                peakDB = max(peakDB, db)
+            } else {
+                voiced = 0
+            }
             // A wake word followed by silence must never start transcription.
             if voiced >= 120 {
                 streaming = true
                 for part in history { emit(.audio(part)) }
                 history.removeAll()
             } else if elapsed >= 3200 {
-                reset()
+                reset(selfReset: true)
                 emit(.timeout)
             }
             return
         }
         emit(.audio(data))
-        quiet = speech ? 0 : quiet + Self.blockMS
+        if speech {
+            peakDB = max(peakDB, db)
+            quiet = 0
+            if db > peakDB - Self.noiseEscapeDB {
+                steadyMS = 0
+            } else {
+                let lo = steadyMS > 0 ? min(steadyLo, db) : db
+                let hi = steadyMS > 0 ? max(steadyHi, db) : db
+                if steadyMS > 0 && hi - lo <= Self.noiseSteadyDB {
+                    steadyLo = lo
+                    steadyHi = hi
+                    steadyMS += Self.blockMS
+                } else {
+                    steadyLo = db
+                    steadyHi = db
+                    steadyMS = Self.blockMS
+                }
+            }
+        } else {
+            quiet += Self.blockMS
+        }
         if quiet >= 640 {
-            reset()
+            reset(selfReset: true)
+            emit(.end)
+        } else if steadyMS >= Self.noiseEscapeMS {
+            // Flat non-speech energy below the utterance peak: raise floor and finish turn.
+            floorDB = max(floorDB, min(-40, steadyHi))
+            reset(selfReset: true)
             emit(.end)
         } else if elapsed >= 30000 {
-            reset()
+            reset(selfReset: true)
             emit(.tooLong)
         }
     }

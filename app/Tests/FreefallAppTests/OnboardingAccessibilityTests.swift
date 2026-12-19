@@ -144,3 +144,22 @@ let expectedLabels: [OnboardingStep: [String]] = [
     #expect(labels.contains("Add Anthropic key"))
     #expect(!labels.contains { $0.hasPrefix("Use Claude") })
 }
+
+@MainActor
+@Test func practiceStageArcLiftsAndRendersStaticallyAcrossPhases() {
+    let start = PracticeStage.rest
+    let end = PracticeStage.field
+    let atStart = PracticeStage.arcPoint(from: start, to: end, progress: 0)
+    let atMid = PracticeStage.arcPoint(from: start, to: end, progress: 0.5)
+    let atEnd = PracticeStage.arcPoint(from: start, to: end, progress: 1)
+    #expect(abs(atStart.x - start.x) < 0.01 && abs(atStart.y - start.y) < 0.01)
+    #expect(abs(atEnd.x - end.x) < 0.01 && abs(atEnd.y - end.y) < 0.01)
+    let linearMidY = (start.y + end.y) / 2
+    #expect(atMid.y < linearMidY, "Hop arcs upward above the straight line between start and target")
+
+    for phase in [GuidePhase.idle, .asked, .clickField, .done] {
+        let renderer = ImageRenderer(content: PracticeStage(phase: phase).environment(\.onboardingStatic, true))
+        renderer.scale = 0.25
+        #expect(renderer.cgImage != nil, "PracticeStage failed to render in phase \(phase)")
+    }
+}

@@ -34,6 +34,20 @@ def default_thinking(model: str) -> dict | None:
     return {"thinkingLevel": "minimal"}
 
 
+def thinking_for_effort(model: str, effort: str) -> dict | None:
+    """Explicit thinking config for a configured reasoning effort."""
+    level = (effort or "").strip().lower()
+    if level not in {"low", "medium", "high"}:
+        return default_thinking(model)
+    if any(tag in model for tag in ("live", "image", "tts", "embedding", "decision")):
+        return None
+    m = re.search(r"gemini-(\d+)", model)
+    major = int(m.group(1)) if m else 2
+    if major >= 3:
+        return {"thinkingLevel": level}
+    return {"thinkingBudget": {"low": 1024, "medium": 4096, "high": 8192}[level]}
+
+
 # Gemini counts thinking tokens against maxOutputTokens: gemini-4-hydrogen at
 # thinkingLevel low spent 53 to 183 of them on one planner turn, and with a
 # budget below that it returned no text (finishReason MAX_TOKENS). A model
@@ -50,7 +64,15 @@ def output_budget(max_tokens: int, thinking: dict | None) -> int:
     may think, at the level asked or at its own default."""
     if thinking and (thinking.get("thinkingBudget") == 0 or thinking.get("thinkingLevel") == "minimal"):
         return max_tokens
-    return max(max_tokens, min(max_tokens + THINKING_HEADROOM, MAX_OUTPUT_CAP))
+    if thinking and isinstance(thinking.get("thinkingBudget"), int) and thinking["thinkingBudget"] > 0:
+        headroom = max(THINKING_HEADROOM, int(thinking["thinkingBudget"]))
+    elif thinking and thinking.get("thinkingLevel") == "medium":
+        headroom = 4096
+    elif thinking and thinking.get("thinkingLevel") == "high":
+        headroom = 8192
+    else:
+        headroom = THINKING_HEADROOM
+    return max(max_tokens, min(max_tokens + headroom, MAX_OUTPUT_CAP))
 
 
 def build_payload(messages: list[Message], images: Sequence[Frame], max_tokens: int, thinking: dict | None) -> dict:
@@ -161,4 +183,11 @@ class GeminiProvider:
 
 
 def create(model: str, config) -> GeminiProvider:
+    if (config.reasoning_effort or "").strip().lower() in {"low", "medium", "high"}:
+        return GeminiProvider(
+            model,
+            config.api_key("gemini"),
+            config.base_url("gemini"),
+            thinking=thinking_for_effort(model, config.reasoning_effort),
+        )
     return GeminiProvider(model, config.api_key("gemini"), config.base_url("gemini"))

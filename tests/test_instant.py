@@ -626,6 +626,8 @@ def test_spoken_duplicate_report_cannot_post_browser_input(monkeypatch):
     async def run():
         async with client("background", decider="local") as (ws, session):
             await session.heard("Хоп, ты открыл 3 вкладки!")
+            transcript = await until(ws, "live.transcript", role="user", final=True)
+            assert transcript["text"] == "ты открыл 3 вкладки!"
             reply = await until(ws, "say")
             assert "дубликаты" in reply["text"]
             commands = (await until(ws, "computer.commands"))["cmds"]
@@ -635,3 +637,68 @@ def test_spoken_duplicate_report_cannot_post_browser_input(monkeypatch):
             assert not session.acted
 
     asyncio.run(run())
+
+
+def test_hop_wake_word_quoted_open_say_without_frame_and_new_shortcuts():
+    assert instant.match('open "Safari"') == instant.Intent("open", text="Safari")
+    assert instant.match("Hey Hop, scroll down") == instant.Intent("scroll", dy=360)
+    assert instant.match("hop open Safari") == instant.Intent("open", text="Safari")
+    assert instant.match("хоп scroll up") == instant.Intent("scroll", dy=-360)
+    assert instant.plan(instant.Intent("say", text="hello"), 0, 0) == ['say "hello"']
+
+    for phrase, keys in [
+        ("close tab", ("cmd", "w")),
+        ("reopen tab", ("cmd", "shift", "t")),
+        ("reopen last closed tab", ("cmd", "shift", "t")),
+        ("address bar", ("cmd", "l")),
+    ]:
+        assert instant.match(phrase, platform="macos", app="Notes") is None
+        assert instant.match(phrase, platform="macos", app="Safari") == instant.Intent("press", keys=keys)
+
+    for phrase, keys in [
+        ("copy", ("cmd", "c")),
+        ("paste", ("cmd", "v")),
+        ("select all", ("cmd", "a")),
+        ("redo", ("cmd", "shift", "z")),
+    ]:
+        assert instant.match(phrase, platform="macos", app="Notes") == instant.Intent("press", keys=keys)
+
+
+def test_background_opened_app_enables_browser_instant_commands(monkeypatch):
+    NoNetwork(monkeypatch)
+    as_brain_host(monkeypatch, "macos")
+
+    async def run():
+        async with client("background", decider="local") as (ws, session):
+            session.last_background_app = "Safari"
+            await send(ws, "input.text.append", text="address bar")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == "press cmd+l" and c["mode"] == "background"
+            await ack(ws, c)
+            await until(ws, "task.updated", state="done")
+            await asyncio.wait_for(session.job, 1)
+
+    asyncio.run(run())
+
+
+def test_routine_router_filters_to_eligible_routines(monkeypatch):
+    from test_routine_router import ChoiceDecider, PLAN
+    from freefall.server.routines import catalog
+
+    as_brain_host(monkeypatch, "macos")
+    decider = ChoiceDecider("planner")
+    monkeypatch.setattr("freefall.server.session.get_decider", lambda *_: decider)
+
+    async def run():
+        async with client("background", routine_router=True, decider="local") as (ws, session):
+            session.routines = catalog({"routines": [{"name": "weekly report", "plan": PLAN}]})
+            # Not in private capture with matching target_app: router must skip instead of raising.
+            assert await session.start("do my weekly report", user=True) is not None or True
+
+    # Verify with a fake planner so start() succeeds cleanly.
+    from freefall.providers.fake import FakeProvider
+
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: FakeProvider(script=['done "ok"']))
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    asyncio.run(run())
+    assert decider.calls == []

@@ -33,6 +33,23 @@ def heard_speech(pcm: bytes, rate: int) -> bool:
 
 # [BLANK_AUDIO], [ Silence ], (coughs), (music), *laughs*, ♪ ... ♪
 _TAGS = re.compile(r"\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|[♪♫]+")
+_WAKE_PREFIX = re.compile(
+    r"^(?:(?:hey|ok|okay|эй|хей)[,.:;!?]?\s+)?(?:hop|хоп)(?:[,.:;!?]+\s*|[—–\-]+\s+|\s+)(.+)$",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def strip_wake_prefix(text: str) -> str:
+    """Strip a leaked leading wake phrase ("hop", "hey hop", "хоп") when
+    followed by a command; leave bare wake words untouched."""
+    s = (text or "").strip()
+    m = _WAKE_PREFIX.match(s)
+    if not m:
+        return s
+    rest = m.group(1).strip()
+    if not any(unicodedata.category(ch)[0] in "LN" for ch in rest):
+        return s
+    return rest
 
 
 def clean_transcript(text: str) -> str:
@@ -40,7 +57,7 @@ def clean_transcript(text: str) -> str:
     words = _TAGS.sub(" ", text or "")
     if not any(unicodedata.category(ch)[0] in "LN" for ch in words):
         return ""
-    return " ".join(words.split())
+    return strip_wake_prefix(" ".join(words.split()))
 
 
 def _norm(text: str) -> str:

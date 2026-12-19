@@ -1,6 +1,7 @@
 """One app, one task store and at most one acting turn at a time."""
 
 import asyncio
+import inspect
 import json
 import math
 import struct
@@ -459,6 +460,7 @@ class Session:
         self.routines = {}  # supplied by this client only, never read from another session
         self.displays = {}  # display id -> session.create display info (origin, size in points)
         self.last_scroll = None  # (brain clock, dx, dy) of the last scroll that ran: "again"
+        self.last_background_app: str | None = None
         self.request_pointer = None  # {x, y} global points sent with the current request
         self.telemetry = None  # also set by the bench for planner runs
         if getattr(cfg, "log_sessions", False):
@@ -708,12 +710,21 @@ class Session:
                     # The streaming STT transcribes as the audio arrives, so at
                     # release only the commit and the tail of the transcript
                     # wait; no second cloud call when the speaker resumes.
-                    self.early = factory(24000)
+                    if "on_partial" in inspect.signature(factory).parameters:
+                        self.early = factory(24000, on_partial=self._emit_partial_transcript)
+                    else:
+                        self.early = factory(24000)
                 else:
                     self.early = EarlyTranscriber(stt, 24000)
             except Exception:
                 return  # a bad setting or STT: transcribe at release as before
         self.early.feed(payload, self.audio)
+
+    async def _emit_partial_transcript(self, text: str) -> None:
+        cleaned = clean_transcript(text) if isinstance(text, str) else ""
+        if cleaned and self.ws is not None:
+            with suppress(Exception):
+                await self.emit("live.transcript", role="user", text=cleaned, final=False)
 
     async def transcribe(self, pcm: bytes) -> str:
         """The configured speech-to-text. When it cannot transcribe (no key,
@@ -762,6 +773,7 @@ class Session:
             if not text:
                 await self.emit("error", code="audio", message="No speech heard")
                 return
+            await self.emit("live.transcript", role="user", text=text, final=True)
             failure = "Speech recognized. Task did not start."
             if is_stop(text):
                 # "stop", "arrête", "توقف" ...: stop like Esc twice, even while
@@ -1219,10 +1231,12 @@ class Session:
         # A task re-activated from the list or sent to a named provider is
         # always planned by the model.
         if routine is None and key is None and provider is None:
-            # Browser shortcuts need the app input goes to: the target, else
-            # the app the client reports in front (None when it does not say).
+            # Browser shortcuts need the app input goes to: the target, the
+            # last app opened in Background mode, else the reported front app.
+            active_mode = mode or self.mode
             front = self.state.get("frontmost_app")
-            app = self.target_app or (front if isinstance(front, str) else None)
+            bg_app = self.last_background_app if active_mode == "background" else None
+            app = self.target_app or bg_app or (front if isinstance(front, str) else None)
             intent = instant.match(
                 text, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform, app=app
             )
@@ -1231,11 +1245,10 @@ class Session:
             if intent is not None:
                 return self.start_instant(text, intent, mode, decider, user=user)
             if intent is None and user and self.routines and self.cfg.routine_router:
-                routine = await self.route_routine(text, decider)
-                if routine and (
-                    not self.private_capture or routine.target != self.target_app or (mode or self.mode) == "guide"
-                ):
-                    raise ValueError("share the routine's target app in an acting mode or dry-run")
+                if self.private_capture and active_mode != "guide":
+                    eligible = {name: r for name, r in self.routines.items() if r.target == self.target_app}
+                    if eligible:
+                        routine = await self.route_routine(text, decider, routines=eligible)
         self.require_key(provider or self.cfg.provider)
         # A scripted planner (fake:demo and friends) replays fixed clicks and
         # keys without looking at the screen: never let them reach a real app.
@@ -1440,17 +1453,20 @@ class Session:
         "unchecked": "scroll sent, but no new screen frame came to check that anything moved.",
     }
 
-    async def route_routine(self, text, decider=None):
+    async def route_routine(self, text, decider=None, *, routines=None):
         """The semantic routine router: one fast choice decision maps a natural
         request onto a registered routine, or None for the planner. Never
         raises: any failure sends the request to the planner as before."""
+        catalog = self.routines if routines is None else routines
+        if not catalog:
+            return None
         try:
             decision = get_decider(decider or self.cfg.decider, self.cfg)
         except Exception:
             return None
         return await routine_router.route(
             decision,
-            self.routines,
+            catalog,
             text,
             timeout_s=self.cfg.routine_router_timeout_s,
         )
@@ -2057,6 +2073,8 @@ class Session:
             case "set_mode":
                 self.idle()
                 self.validate_mode(args["mode"])
+                if args["mode"] != "background":
+                    self.last_background_app = None
                 self.mode = args["mode"]
                 return dict(mode=self.mode)
             case "stop":

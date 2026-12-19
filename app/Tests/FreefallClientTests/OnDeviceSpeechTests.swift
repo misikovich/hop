@@ -1,3 +1,4 @@
+import CoreAudio
 import Foundation
 import Testing
 @testable import FreefallClient
@@ -168,5 +169,113 @@ final class FakeRecognizer: OnDeviceRecognizer {
         s.endAudio()
         s.sendAudio(PCMChunker.littleEndian([8]), seq: 4)  // after release (Live streams this way): not kept
         #expect(s.talkPCM == PCMChunker.littleEndian([7]))
+    }
+
+    @Test func earconSynthesizesValidShortWAVForAllCues() {
+        for cue in Earcon.Cue.allCases {
+            let wav = Earcon.wavData(for: cue)
+            #expect(wav.count > 44)
+            #expect(String(data: wav.subdata(in: 0..<4), encoding: .ascii) == "RIFF")
+            #expect(String(data: wav.subdata(in: 8..<12), encoding: .ascii) == "WAVE")
+            let sampleRate = wav.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 24, as: UInt32.self).littleEndian }
+            let channels = wav.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 22, as: UInt16.self).littleEndian }
+            let dataBytes = wav.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 40, as: UInt32.self).littleEndian }
+            #expect(sampleRate == 24_000 && channels == 1)
+            let ms = Double(dataBytes) / 2.0 / Double(sampleRate) * 1000.0
+            #expect(ms >= 50 && ms <= 120)
+            let samples = wav.subdata(in: 44..<wav.count).withUnsafeBytes {
+                Array($0.bindMemory(to: Int16.self))
+            }
+            #expect(samples.contains { $0 != 0 })
+        }
+        Earcon.play(.wake, enabled: false)
+    }
+
+    @Test func onDeviceSpeechTimeoutCancelsAndResumesOnce() async {
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            var cancels = 0
+            func bump() { lock.withLock { cancels += 1 } }
+        }
+        let counter = Counter()
+        let lateBox = Counter()
+        do {
+            let _: String = try await AppleOnDeviceSpeech.withTimeout(
+                seconds: 0.05,
+                cancel: { counter.bump() },
+                start: { finish in
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 0.12) {
+                        lateBox.bump()
+                        finish(.success("late"))
+                    }
+                }
+            )
+            Issue.record("Expected timedOut error")
+        } catch let error as OnDeviceSpeechError {
+            #expect(error == .timedOut)
+        } catch {
+            Issue.record("Unexpected error: \(error)")
+        }
+        try? await Task.sleep(nanoseconds: 120_000_000)
+        #expect(counter.cancels == 1)
+        #expect(lateBox.cancels == 1)
+    }
+
+    @Test func onDeviceSpeechCompletesBeforeTimeoutWithoutCancelling() async throws {
+        var cancelled = false
+        let text: String = try await AppleOnDeviceSpeech.withTimeout(
+            seconds: 1.0,
+            cancel: { cancelled = true },
+            start: { finish in finish(.success("hello")) }
+        )
+        #expect(text == "hello")
+        #expect(!cancelled)
+    }
+
+    @Test func micStreamerAvoidsBluetoothForAlwaysOnWake() {
+        let bt = MicStreamer.selectInputDevice(
+            requested: nil,
+            avoidBluetooth: true,
+            defaultID: { 10 },
+            transportType: { $0 == 10 ? kAudioDeviceTransportTypeBluetooth : kAudioDeviceTransportTypeBuiltIn },
+            builtInInput: { 20 }
+        )
+        #expect(bt == 20)
+
+        let ble = MicStreamer.selectInputDevice(
+            requested: nil,
+            avoidBluetooth: true,
+            defaultID: { 11 },
+            transportType: { _ in kAudioDeviceTransportTypeBluetoothLE },
+            builtInInput: { 20 }
+        )
+        #expect(ble == 20)
+
+        let usb = MicStreamer.selectInputDevice(
+            requested: nil,
+            avoidBluetooth: true,
+            defaultID: { 12 },
+            transportType: { _ in kAudioDeviceTransportTypeUSB },
+            builtInInput: { 20 }
+        )
+        #expect(usb == 12)
+
+        let explicit = MicStreamer.selectInputDevice(
+            requested: 10,
+            avoidBluetooth: true,
+            defaultID: { 10 },
+            transportType: { _ in kAudioDeviceTransportTypeBluetooth },
+            builtInInput: { 20 }
+        )
+        #expect(explicit == 10)
+
+        let ptt = MicStreamer.selectInputDevice(
+            requested: nil,
+            avoidBluetooth: false,
+            defaultID: { 10 },
+            transportType: { _ in kAudioDeviceTransportTypeBluetooth },
+            builtInInput: { 20 }
+        )
+        #expect(ptt == 10)
     }
 }

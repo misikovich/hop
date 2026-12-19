@@ -223,4 +223,51 @@ import Testing
         let image = DrawShots.render(view, size: CGSize(width: 600, height: 400), scale: 1)
         #expect(image != nil && image!.width == 600)
     }
+
+    @Test func unanchoredAnswerCentersUnderHopWhileAnchoredStaysNearElement() {
+        let bounds = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let anchor = CGPoint(x: 720, y: 72)
+        let freeItem = DrawItem(spec: DrawSpec(shape: .answer, text: "Yes, I can hear you clearly."),
+                                place: DrawPlacement(rect: .zero, anchor: .zero), start: 0)
+        let freeRect = DrawMetrics.cardRect(for: freeItem, bounds: bounds, pointer: .zero,
+                                            companionAnchor: anchor, pillBottomY: 130)
+        #expect(abs(freeRect.midX - anchor.x) < 1)
+        #expect(freeRect.minY >= 140)
+        #expect(freeRect.maxX < bounds.maxX - 100)  // centered under Hop, not in the top-right corner
+
+        let freeNoPill = DrawMetrics.cardRect(for: freeItem, bounds: bounds, pointer: .zero,
+                                              companionAnchor: anchor, pillBottomY: nil)
+        #expect(abs(freeNoPill.midX - anchor.x) < 1)
+        #expect(freeNoPill.minY == anchor.y + 32)
+
+        let anchored = DrawItem(spec: DrawSpec(shape: .answer, element: 1, text: "Click here."),
+                                place: DrawPlacement(rect: CGRect(x: 100, y: 200, width: 80, height: 30),
+                                                     anchor: CGPoint(x: 140, y: 215)),
+                                start: 0, onElement: true)
+        let anchoredRect = DrawMetrics.cardRect(for: anchored, bounds: bounds, pointer: .zero,
+                                                companionAnchor: anchor, pillBottomY: 130)
+        #expect(anchoredRect.minX < 300)
+    }
+
+    @Test func unanchoredAnswerRoutesToSpeechBubbleAndClearsOnEscape() async throws {
+        let (s, done, _) = session()
+        let overlay = try #require(s.overlay)
+        await run(s, done, ["answer \"## Title\\nFirst sentence. Second sentence.\""])
+        let freeItem = try #require(overlay.drawing.store.items.first { $0.spec.shape == .answer })
+        #expect(DrawingStore.isUnanchoredAnswer(freeItem))
+        let bubble = try #require(overlay.model.bubble)
+        #expect(bubble.style == .say)
+        #expect(bubble.text.contains("First sentence. Second sentence."))
+        #expect(!bubble.text.contains("##"))
+
+        let anchored = DrawItem(spec: DrawSpec(shape: .answer, element: 1, text: "Here"),
+                                place: DrawPlacement(rect: CGRect(x: 100, y: 200, width: 80, height: 30),
+                                                     anchor: CGPoint(x: 140, y: 215)),
+                                start: 0, onElement: true)
+        #expect(!DrawingStore.isUnanchoredAnswer(anchored))
+
+        s.escapePressed()
+        #expect(overlay.model.bubble == nil)
+        #expect(overlay.drawing.store.items.isEmpty)
+    }
 }

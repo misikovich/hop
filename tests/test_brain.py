@@ -659,3 +659,227 @@ def test_background_failed_url_open_is_not_remembered_as_success():
     result = asyncio.run(brain.run("open example.com"))
     assert result.status == "stopped"
     assert not brain._opened_links
+
+
+def test_background_open_with_done_skips_settle_and_verifies():
+    brain, provider, _, _ = make(
+        'open "Safari"\ndone "opened Safari"\n',
+        dry_run=False,
+        max_turns=6,
+        background=True,
+        app_client=True,
+        decider=FakeDecider({"risk": 0, "step_done": 0.0}),
+        app_response_timeout_s=1.5,
+        early_done_threshold=None,
+    )
+    import time
+
+    t0 = time.monotonic()
+    result = asyncio.run(brain.run("open Safari"))
+    elapsed = time.monotonic() - t0
+    assert result.status == "done" and result.summary == "opened Safari"
+    assert result.turns == 1 and elapsed < 0.8
+
+
+def test_background_duplicate_allows_done_without_blocking_verdict():
+    brain, _, backend, _ = _live(
+        [
+            'open "https://example.com"\n',
+            'open "https://www.EXAMPLE.com:443/"\ntype "ignored"\ndone "already open"\n',
+        ],
+        background=True,
+        early_done_threshold=None,
+        verify_done=False,
+    )
+    with patch.object(brain.executor, "execute", wraps=brain.executor.execute) as execute:
+        result = asyncio.run(brain.run("open example.com"))
+    assert result.status == "done" and result.summary == "already open"
+    assert [c.args[0].verb for c in execute.call_args_list] == ["open", "done"]
+    assert not backend.posted
+    dup_timing = [t for t in result.timings if t.extra.get("repeat_skipped")][0]
+    assert dup_timing.extra["verdict"] == "skip"
+
+
+def test_background_url_duplicate_is_keyed_by_browser():
+    brain, _, _, _ = _live(
+        [
+            'open "Safari"\nopen "https://example.com"\n',
+            'open "Chrome"\nopen "https://example.com"\n',
+            'open "Safari"\nopen "https://www.example.com/"\ndone "ok"\n',
+        ],
+        background=True,
+        early_done_threshold=None,
+        verify_done=False,
+    )
+    with patch.object(brain.executor, "execute", wraps=brain.executor.execute) as execute:
+        result = asyncio.run(brain.run("open example.com in Safari and Chrome"))
+    assert result.status == "done"
+    urls = [
+        c.args[0].args["text"]
+        for c in execute.call_args_list
+        if c.args[0].verb == "open" and "http" in c.args[0].args["text"]
+    ]
+    assert urls == ["https://example.com", "https://example.com"]
+
+
+def test_same_app_accepts_finder_only_for_folder_or_unspecified():
+    from freefall.brain.loop import same_app
+
+    assert same_app("Downloads", "Finder", opened_kind="folder")
+    assert same_app("Downloads", "Finder")
+    assert not same_app("Safari", "Finder", opened_kind="app")
+    assert not same_app("https://example.com", "Finder", opened_kind="url")
+
+
+def test_background_refusal_message_names_target_app_not_front_app(monkeypatch):
+    from brain_host import as_brain_host
+
+    as_brain_host(monkeypatch, "macos")
+    brain, provider, _, _ = make(
+        ['press cmd+space\ndone "x"\n', 'done "ok"\n'],
+        background=True,
+        platform="macos",
+        app_client=True,
+        app_response_timeout_s=0.05,
+        early_done_threshold=None,
+    )
+    brain.cfg.dry_run = False
+    asyncio.run(brain.run("open Safari"))
+    ctx2 = provider.calls[1]["messages"][1].content
+    assert "keys go only to the target app" in ctx2
+    assert "keys reach only the app in front" not in ctx2
+
+
+def test_stale_tolerates_small_jpeg_diff_and_catches_real_change():
+    from io import BytesIO
+    from PIL import Image
+    from freefall.commands import parse_line
+    from freefall.server.dispatch import stale
+
+    def mk_frame(rgb, t):
+        buf = BytesIO()
+        Image.new("RGB", (64, 64), rgb).save(buf, "JPEG", quality=95)
+        return Frame(buf.getvalue(), 64, 64, t, seq=1 if t == 0 else 2, meta={"display": 1})
+
+    cmd = parse_line("click 32 32", width=64, height=64)
+    f1 = mk_frame((100, 100, 100), 0.0)
+    f2_small = mk_frame((102, 102, 102), 2.0)
+    f3_big = mk_frame((200, 100, 100), 2.0)
+    assert not stale(cmd, f1, f2_small, 2.0)
+    assert stale(cmd, f1, f3_big, 2.0)
+
+
+def test_client_focus_respects_report_lag_even_on_matching_serial():
+    from freefall.config import Config
+    from freefall.server.dispatch import FOCUS_REPORT_LAG_S
+    from freefall.server.session import Session
+
+    s = Session(Config(provider="fake:demo", decider="fake"))
+    try:
+        b = s.brain()
+        s.serial = 3
+        s.focus_moved_serial = 3
+        s.focus_moved_t = 10.0
+        s.state_t = 10.0 + FOCUS_REPORT_LAG_S - 0.1
+        s.state["ax_focus"] = {"role": "AXTextField", "title": "Search", "after_cmd": "c_000000000003"}
+        # Event-driven focus moves may not have committed inside Electron/Chromium yet.
+        assert b.client_focus() is None
+        s.state_t = 10.0 + FOCUS_REPORT_LAG_S + 0.01
+        assert b.client_focus() == {"role": "AXTextField", "title": "Search"}
+    finally:
+        s.tasks.close()
+
+
+def test_session_brain_raw_handles_empty_timings_on_interrupt():
+    from freefall.config import Config
+    from freefall.server.session import Session
+
+    s = Session(Config(provider="fake:demo", decider="fake"))
+    try:
+        s.ring.push(Frame(b"\xff\xd8jpeg", 64, 64, 0.0, seq=1, meta={"display": 1}))
+        b = s.brain()
+        b.interrupted.set()
+        assert asyncio.run(b.raw(["press a"])) == []
+    finally:
+        s.tasks.close()
+
+
+def test_routine_replay_rejects_mismatched_element_table():
+    from freefall.elements import ElementStore
+    from freefall.server.routines import replay
+    from freefall.tasks.routines import Routine, Step
+
+    async def go():
+        from freefall.config import Config
+        from freefall.server.session import Session
+
+        s = Session(Config(provider="fake:demo", decider="fake"))
+        try:
+            s.local = False
+            s.target_app = "FixtureApp"
+            s.mode = "dry-run"
+            s.ring.push(Frame(b"\xff\xd8jpeg", 128, 96, 0.0, seq=5, meta={"display": 1}))
+            s.elements = ElementStore()
+            s.elements.receive(
+                {
+                    "table": "t1",
+                    "frame_seq": 6,  # mismatched vs frame.seq=5 (e.g. post-restart stale seq)
+                    "frame": [128, 96],
+                    "elements": [{"n": 1, "role": "AXButton", "title": "Go", "x": 10, "y": 10, "w": 20, "h": 10}],
+                }
+            )
+
+            async def fake_request(*args, **kwargs):
+                return {"ok": True, "at": 1.0, "observed": {"via": "ax-press"}}
+
+            s.request = fake_request
+            b = s.brain()
+            b.elements = s.elements
+            routine = Routine("go", "FixtureApp", (Step("press", "AXButton", "Go"),))
+            res = await replay(b, routine)
+            assert res is None
+        finally:
+            s.tasks.close()
+
+    asyncio.run(go())
+
+
+def test_errored_mutation_does_not_mark_turn_mutated_for_speculation():
+    from freefall.act.executor import ExecResult
+
+    brain, _, _, _ = _live(["click 10 10\n", 'done "ok"\n'], speculate=True, verify_done=False)
+    brain.provider.supports_speculation = True
+
+    async def fail_exec(cmd, frame):
+        return ExecResult(cmd, error="stale_target") if cmd.verb == "click" else ExecResult(cmd)
+
+    brain.executor.execute = fail_exec
+    events = []
+    brain._log = lambda t, **f: events.append((t, f))
+    asyncio.run(brain.run("click once"))
+    assert not any(t == "prefetch_start" for t, _ in events)
+
+
+def test_router_confidence_uses_chosen_option_probability():
+    from freefall import instant_router, routine_router
+    from freefall.decide.base import Answer
+
+    ans = Answer(
+        "q", "choice", choice="scroll_down", confidence=None, probabilities={"planner": 0.9, "scroll_down": 0.1}
+    )
+    assert instant_router._confidence(ans) == 0.1
+    assert routine_router._confidence(ans) == 0.1
+
+    class CapturingDecider:
+        def __init__(self):
+            self.options = None
+
+        async def decide(self, questions, *, text="", images=(), state=None):
+            self.options = list(questions[0].options)
+            return [Answer(questions[0].name, "choice", choice="planner", confidence=1.0)]
+
+    dec = CapturingDecider()
+    asyncio.run(instant_router.route(dec, "scroll a little", app="Notes", pointer_known=False))
+    assert "back" not in dec.options and "find_on_page" not in dec.options
+    assert "click" not in dec.options and "right_click" not in dec.options
+    assert "scroll_down" in dec.options and "undo" in dec.options

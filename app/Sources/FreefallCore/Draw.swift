@@ -339,12 +339,17 @@ public enum DrawParser {
             default: break
             }
         }
-        switch shape {
-        case .box, .highlight, .ellipse, .erase where n == 4:
+        func validateRect() throws {
             let (x, y, bw, bh) = (nums[0], nums[1], nums[2], nums[3])
             if !inBounds(x, y) { throw Failure.bad("\(verb) corner \(x),\(y) outside screenshot") }
             if bw <= 0 || bh <= 0 { throw Failure.bad("\(verb) needs positive W H") }
             if let w, let h, x + bw > w || y + bh > h { throw Failure.bad("\(verb) \(x),\(y) \(bw)x\(bh) runs outside screenshot") }
+        }
+        switch shape {
+        case .box, .highlight, .ellipse:
+            try validateRect()
+        case .erase where n == 4:
+            try validateRect()
         case .circle:
             if !inBounds(nums[0], nums[1]) { throw Failure.bad("circle centre \(nums[0]),\(nums[1]) outside screenshot") }
             if nums[2] <= 0 { throw Failure.bad("circle needs a positive R") }

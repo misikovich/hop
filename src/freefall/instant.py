@@ -53,7 +53,10 @@ _TASKY = re.compile(
 )
 _ARTICLE = re.compile(r"^(a|an|the|my|some|this|that|new)\b", re.I)
 _OPEN_NAME = re.compile(r"^[\w .'&+~/-]+$")
-_POLITE = re.compile(r"^(?:please\s+|hey\s+freefall[,\s]+|freefall[,\s]+|can you\s+|could you\s+)+", re.I)
+_POLITE = re.compile(
+    r"^(?:please\s+|hey\s+freefall[,\s]+|freefall[,\s]+|hey\s+hop[,\s]+|hop[,\s]+|хоп[,\s]+|can you\s+|could you\s+)+",
+    re.I,
+)
 # For trailing words (also app, folder and key below), match only the last
 # separator and strip the rest. On a miss, \s+ retries at every space in a run.
 _PLEASE_SUFFIX = re.compile(r"\splease[.!]*$", re.I)
@@ -89,15 +92,23 @@ _SHORTCUT_PHRASES = {
         r"|(?:recarga|recargar|actualiza|actualizar)(?:\s+(?:la|esta)\s+p[aá]gina)?"
     ),
     "new_tab": r"(?:open\s+)?(?:a\s+)?new\s+tab|(?:abr[ea]\s+)?(?:una\s+)?nueva\s+pesta[nñ]a",
+    "close_tab": r"close\s+(?:the\s+|this\s+)?tab|cerrar\s+(?:la\s+|esta\s+)?pesta[nñ]a",
+    "reopen_tab": r"reopen\s+(?:the\s+)?(?:last\s+)?(?:closed\s+)?tab|reabrir\s+(?:la\s+)?pesta[nñ]a",
+    "address_bar": r"(?:focus|open|go\s+to)\s+(?:the\s+)?(?:address|url|location)\s+bar|address\s+bar",
     "undo": r"undo(?:\s+(?:that|it|this))?|deshac(?:er|e)(?:\s+eso)?",
+    "redo": r"redo(?:\s+(?:that|it|this))?",
+    "copy": r"copy(?:\s+(?:that|it|this|selection))?",
+    "paste": r"paste(?:\s+(?:that|it|this|here))?",
+    "select_all": r"select\s+all",
 }
 _SHORTCUT = re.compile("^(?:" + "|".join(f"(?P<{name}>{rx})" for name, rx in _SHORTCUT_PHRASES.items()) + ")$", re.I)
 # These keys mean something else outside a browser: cmd+r is Run in Xcode and
 # Reply in Mail, cmd+[ outdents in code editors, cmd+t opens the Fonts panel
 # in Mail, cmd+f finds in the source, not on a page. They run locally only
 # when the app input goes to is a known browser; anywhere else (or when the
-# brain does not know the app) the phrase goes to the model. Undo is global.
-BROWSER_ONLY = frozenset({"find", "back", "forward", "reload", "new_tab"})
+# brain does not know the app) the phrase goes to the model. Undo, redo, copy,
+# paste and select all are global.
+BROWSER_ONLY = frozenset({"find", "back", "forward", "reload", "new_tab", "close_tab", "reopen_tab", "address_bar"})
 # Browser app names as the clients report them (macOS localizedName, the
 # Windows and Linux target's name), lowercased, without ".exe".
 _BROWSER_NAMES = frozenset(
@@ -146,12 +157,27 @@ def is_browser(app: str | None) -> bool:
 
 def _shortcut_keys(name: str, platform: str | None) -> tuple[str, ...]:
     mac = resolve_platform(platform) == "macos"
+    mod = "cmd" if mac else "control"
     if name == "back":
         return ("cmd", "[") if mac else ("alt", "left")
     if name == "forward":
         return ("cmd", "]") if mac else ("alt", "right")
-    key = {"find": "f", "reload": "r", "new_tab": "t", "undo": "z"}[name]
-    return ("cmd" if mac else "control", key)
+    if name == "reopen_tab":
+        return (mod, "shift", "t")
+    if name == "redo":
+        return (mod, "shift", "z")
+    key = {
+        "find": "f",
+        "reload": "r",
+        "new_tab": "t",
+        "close_tab": "w",
+        "address_bar": "l",
+        "undo": "z",
+        "copy": "c",
+        "paste": "v",
+        "select_all": "a",
+    }[name]
+    return (mod, key)
 
 
 def shortcut_intent(name: str, platform: str | None) -> Intent:
@@ -295,7 +321,11 @@ def match(
         return Intent("type", text=body)
 
     if verb == "open" and rest:
-        name = re.sub(r"^(the|my)\s+", "", rest, flags=re.I).strip()
+        unquoted = _quoted(rest)
+        if unquoted is not None and unquoted.endswith(".") and not unquoted.lower().endswith(".app"):
+            return None
+        name = unquoted if unquoted is not None else rest
+        name = re.sub(r"^(the|my)\s+", "", name, flags=re.I).strip()
         name = re.sub(r"\s(app|application)$", "", name, flags=re.I).strip()
         name = re.sub(r"\sfolder$", "", name, flags=re.I).strip()
         if (
@@ -398,14 +428,14 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
     (the pointer then does not jump), else at the frame centre. A click
     needs the pointer.
     """
+    k = intent.kind
+    if k == "say":
+        return ["say " + quote(intent.text)]
     if width <= 0 or height <= 0:
         raise InstantError("no screen frame yet")
     if pointer is not None and not (0 <= pointer[0] < width and 0 <= pointer[1] < height):
         pointer = None
     x, y = pointer if pointer is not None else (width // 2, height // 2)
-    k = intent.kind
-    if k == "say":
-        return ["say " + quote(intent.text)]
     if k == "scroll":
         dy = intent.dy
         if intent.pages:

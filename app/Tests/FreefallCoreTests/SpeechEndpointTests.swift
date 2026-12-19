@@ -83,4 +83,36 @@ import Testing
         #expect(got?.0 == .tooLong)
         #expect(abs((got?.1 ?? 0) - 30) < 0.05)
     }
+
+    @Test func immediateSpeechDuringCalibrationDoesNotPoisonFloor() {
+        var e = SpeechEndpoint()
+        var t = 0.0
+        #expect(run(&e, -28, for: 0.6, from: &t) == nil)
+        #expect(e.heardSpeech)
+        let end = t
+        let got = run(&e, -65, for: 2, from: &t)
+        #expect(got?.0 == .paused)
+        #expect(abs((got?.1 ?? 0) - end - 0.9) < 0.05)
+    }
+
+    @Test func mixedSpeechAndQuietCalibrationUsesQuietBlocks() {
+        var e = SpeechEndpoint()
+        var t = 0.0
+        for i in 0..<8 {
+            t += 0.04
+            #expect(e.feed(block(i.isMultiple(of: 2) ? -25 : -60)) == .listening)
+        }
+        #expect(run(&e, -35, for: 0.4, from: &t) == nil)
+        #expect(e.heardSpeech)
+        #expect(run(&e, -60, for: 1.5, from: &t)?.0 == .paused)
+    }
+
+    @Test func singleSilentGlitchDuringFanCalibrationDoesNotDropFloor() {
+        var e = SpeechEndpoint()
+        var t = 0.0
+        _ = e.feed(block(-90))
+        t += 0.04
+        #expect(run(&e, -46, for: 1.0, from: &t) == nil)
+        #expect(!e.heardSpeech)
+    }
 }

@@ -80,30 +80,46 @@ def test_speculative_request_is_adopted_when_the_next_prompt_matches():
     assert len([e for e in events if e[0] == "turn"]) == 2
 
 
-def test_a_speculative_request_is_discarded_when_the_prompt_changes():
-    # The click's no-change feedback is added during settle, so the next
-    # turn's prompt differs: the prefetch is closed and a fresh request starts.
+def test_a_speculative_request_is_adopted_after_settle_feedback():
+    # Post-settle prefetch includes the click's no-change feedback, so turn 2
+    # adopts it instead of discarding and double-billing a stale pre-settle call.
     brain, provider, _, events = make(["click 10 10\n", 'done "ok"\n'])
     result = asyncio.run(brain.run("test"))
     assert result.status == "done"
-    assert len(provider.calls) == 3  # turn 1 + discarded prefetch + fresh turn 2
+    assert len(provider.calls) == 2
     peaks = [e for e in events if e[0] == "prefetch"]
-    assert [e[1]["result"] for e in peaks] == ["discarded"]
-    told = "\n".join(str(m.content) for m in provider.calls[2]["messages"])
+    assert [e[1]["result"] for e in peaks] == ["used"]
+    told = "\n".join(str(m.content) for m in provider.calls[1]["messages"])
     assert "No visible screen change after click 10 10" in told
 
 
-def test_a_newer_frame_discards_the_speculative_request():
+def test_a_newer_frame_during_settle_is_used_by_the_speculative_request():
     async def run():
         brain, provider, ring, events = make(["click 10 10\n", 'done "ok"\n'], app_response_timeout_s=0.5)
         asyncio.create_task(_push_later(ring, brain.clock, 0.03))
         result = await brain.run("test")
         assert result.status == "done"
-        assert len(provider.calls) == 3
-        assert [e[1]["result"] for e in events if e[0] == "prefetch"] == ["discarded"]
-        told = "\n".join(str(m.content) for m in provider.calls[2]["messages"])
+        assert len(provider.calls) == 2
+        assert [e[1]["result"] for e in events if e[0] == "prefetch"] == ["used"]
+        told = "\n".join(str(m.content) for m in provider.calls[1]["messages"])
         assert "captured at" in told
         assert "Screenshot: 1280x831" in told
+
+    asyncio.run(run())
+
+
+def test_a_speculative_request_is_still_discarded_if_frame_changes_after_prefetch():
+    async def run():
+        brain, provider, ring, events = make(["scroll 10 10 0 1\n", 'done "ok"\n'])
+        brain.task = "test"
+        brain._turn_mutated = True
+        await brain._start_prefetch(2, after_settle=True)
+        assert brain._prefetch is not None
+        ring.push(Frame(b"\xff\xd8frame-late", 1280, 831, brain.clock.now(), display=DISPLAY))
+        await brain._turn(2)
+        assert len(provider.calls) == 2  # discarded prefetch + fresh turn 2
+        assert [e[1]["result"] for e in events if e[0] == "prefetch"] == ["discarded"]
+        assert brain._prefetch is None
 
     asyncio.run(run())
 
@@ -150,15 +166,14 @@ def test_speculation_can_be_turned_off():
     assert not [e for e in events if e[0] == "prefetch_start"]
 
 
-def test_an_unused_prefetch_is_closed_when_the_run_ends():
-    # Stop lands while the prefetch is running: the next turn never comes and
-    # the prefetch must be closed, not left pumping a provider stream.
+def test_an_unused_prefetch_is_skipped_when_stop_lands_during_settle():
+    # Stop lands while settling: no wasted prefetch is started after settle.
     async def run():
         brain, provider, _, events = make(["scroll 10 10 0 1\n", 'done "ok"\n'], app_response_timeout_s=0.2)
         asyncio.create_task(_stop_later(brain.killswitch, 0.03))
         result = await brain.run("test")
         assert result.status == "stopped"
-        assert len(provider.calls) == 2  # turn 1 + prefetch for a turn that never came
+        assert len(provider.calls) == 1
         assert brain._prefetch is None
 
     asyncio.run(run())

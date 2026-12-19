@@ -256,7 +256,7 @@ def test_speaking_again_cancels_the_in_flight_early_run():
         stt = CountingSTT(delay=5.0)
         early = EarlyTranscriber(stt, RATE)
         audio = bytearray()
-        for c in (voiced(600), quiet(300)):
+        for c in (voiced(600), quiet(450)):
             for i in range(0, len(c), RATE * 2 // 50):
                 piece = c[i : i + RATE * 2 // 50]
                 audio.extend(piece)
