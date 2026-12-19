@@ -11,24 +11,24 @@ import SwiftUI
 /// or the user types instead.
 extension OnboardingView {
     @ViewBuilder var voiceStep: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 10) {
-                Text("Hold").font(.system(.title3, weight: .semibold)).foregroundStyle(OB.ink)
+        VStack(alignment: .leading, spacing: 24) {
+            HStack(spacing: 8) {
+                Text("Hold").font(.title3).foregroundStyle(OB.ink)
                 if state.companion.talk == .defaultTalk {
                     OBKeycap(text: "⌃ control")
-                    Text("+").font(.title3).foregroundStyle(OB.ink2)
                     OBKeycap(text: "space")
                 } else {
                     OBKeycap(text: state.companion.talk.display)
                 }
-                Text("to talk, in any app.").font(.system(.title3, weight: .semibold)).foregroundStyle(OB.ink)
+                Text("to talk in any app").font(.title3).foregroundStyle(OB.ink)
             }
             .accessibilityElement(children: .ignore)
             .obLabel("Hold \(state.companion.talk.words) to talk, in any app. Change it in Settings > Shortcuts.")
 
             speechModelList
 
-            OBSwitch(title: "Also speak replies", detail: "Off by default. Answers are always written on screen; this reads them out loud too.",
+            VStack(alignment: .leading, spacing: 12) {
+            OBSwitch(title: "Read answers out loud", detail: nil,
                      isOn: $state.voiceOn, hint: "Turns spoken replies on or off. Answers stay written on screen either way.")
             if state.voiceOn {
                 HStack(spacing: 12) {
@@ -45,21 +45,22 @@ extension OnboardingView {
                 }
                 Text(voiceNote).font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
             }
+            }
         }
         .onAppear { if !isStatic { speech.refresh() } }
     }
 
     var voiceNote: String {
-        if state.voiceEngine == .system { return "Spoken on this Mac. Nothing leaves it." }
+        if state.voiceEngine == .system { return "Spoken on this Mac. Nothing leaves it" }
         return state.keyIsSaved("OPENAI_API_KEY")
-            ? "Each reply's text goes to OpenAI." : "Needs an OpenAI key. Until then it speaks on this Mac."
+            ? "Each reply's text goes to OpenAI" : "Needs an OpenAI key. Until then it speaks on this Mac"
     }
 
     // MARK: Speech to text
 
     @ViewBuilder var speechModelList: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Speech to text").font(.system(.headline)).foregroundStyle(OB.ink)
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Speech to text").font(.callout).foregroundStyle(OB.ink2)
                 .obLabel("Speech to text").accessibilityAddTraits(.isHeader)
             if !speech.available {
                 Text("On-device speech needs Python 3.12 or 3.13 in this brain. You can still use the cloud, or set it up later in Settings > Voice.")
@@ -70,36 +71,32 @@ extension OnboardingView {
             }
             VStack(spacing: 0) {
                 ForEach(Array(LocalSpeechModel.all.enumerated()), id: \.element.id) { i, m in
-                    if i > 0 { Rectangle().fill(OB.line).frame(height: 1).padding(.leading, 14) }
+                    if i > 0 { Rectangle().fill(OB.line).frame(height: 1).padding(.leading, 16) }
                     speechRow(m)
                 }
-                Rectangle().fill(OB.line).frame(height: 1).padding(.leading, 14)
+                Rectangle().fill(OB.line).frame(height: 1).padding(.leading, 16)
                 cloudRow
             }
-            .background(RoundedRectangle(cornerRadius: 14).fill(OB.card))
-            .overlay(RoundedRectangle(cornerRadius: 14).stroke(OB.line, lineWidth: 1))
+            .background(RoundedRectangle(cornerRadius: 12).fill(OB.card))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(OB.line, lineWidth: 1))
             Text(speechNote).font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
         }
     }
 
     var speechNote: String {
         state.speechModel.isEmpty
-            ? "Nothing downloads until you pick a model. You can continue without one and pick it later in Settings > Voice."
-            : "Your voice stays on this Mac, so Live mode stays off. The text of what you say still goes to your model."
+            ? "Nothing downloads until you pick one. You can also choose later in Settings > Voice"
+            : "Your voice stays on this Mac, so Live mode stays off. The words still go to your model"
     }
 
     func speechRow(_ m: LocalSpeechModel) -> some View {
         let s = speech.state(m.id)
         let inUse = state.speechModel == m.id && s == .ready
         return HStack(spacing: 12) {
-            Image(systemName: inUse ? "checkmark.circle.fill" : "waveform")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(inUse ? OB.accentText : OB.ink2)
-                .frame(width: 22).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(m.name).font(.system(.body, weight: .semibold)).foregroundStyle(OB.ink)
-                    Text(m.isDefault ? "Recommended · \(m.size)" : m.size).font(.callout).foregroundStyle(OB.ink2)
+                HStack(spacing: 8) {
+                    Text(m.name).font(.system(.body, weight: .medium)).foregroundStyle(OB.ink)
+                    Text(m.size).font(.callout).monospacedDigit().foregroundStyle(OB.ink2)
                 }
                 if case .downloading(let p) = s {
                     HStack(spacing: 8) {
@@ -109,14 +106,15 @@ extension OnboardingView {
                 } else if case .failed(let why) = s {
                     Text(why).font(.callout).foregroundStyle(OB.ink).fixedSize(horizontal: false, vertical: true)
                 } else {
-                    Text(m.note).font(.callout).foregroundStyle(OB.ink2).lineLimit(1)
+                    Text(m.note).font(.callout).foregroundStyle(OB.ink2).lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .accessibilityElement(children: .combine)
             Spacer(minLength: 8)
             speechAction(m, s, inUse: inUse)
         }
-        .padding(.horizontal, 12).padding(.vertical, 8)
+        .padding(.horizontal, 16).padding(.vertical, 12)
         .accessibilityElement(children: .contain)
     }
 
@@ -151,12 +149,9 @@ extension OnboardingView {
     var cloudRow: some View {
         let on = state.speechModel.isEmpty
         return HStack(spacing: 12) {
-            Image(systemName: on ? "checkmark.circle.fill" : "cloud")
-                .font(.system(size: 15, weight: .semibold)).foregroundStyle(on ? OB.accentText : OB.ink2)
-                .frame(width: 22).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Cloud").font(.system(.body, weight: .semibold)).foregroundStyle(OB.ink)
-                Text("No download. Your voice goes with your request, to the companies you agreed to.")
+                Text("Cloud").font(.system(.body, weight: .medium)).foregroundStyle(OB.ink)
+                Text("No download. Your voice goes with each request to the companies you agreed to")
                     .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
             }
             .accessibilityElement(children: .combine)
@@ -169,7 +164,7 @@ extension OnboardingView {
                     .obControl("Use cloud speech to text", hint: "Sends your voice with your request instead of keeping it on this Mac")
             }
         }
-        .padding(.horizontal, 12).padding(.vertical, 8)
+        .padding(.horizontal, 16).padding(.vertical, 12)
     }
 }
 

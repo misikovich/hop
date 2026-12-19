@@ -18,9 +18,6 @@ import Testing
 }
 
 @Test func heroTextAndControlsStandOut() {
-    // The welcome's words sit on the sky; every stop of it passes AA.
-    for stop in OB.skyLight { #expect(OB.contrast(OB.heroInkHex.light, stop) >= 4.5) }
-    for stop in OB.skyDark { #expect(OB.contrast(OB.heroInkHex.dark, stop) >= 4.5) }
     // Buttons and selected borders against the page: 3:1 for non-text (WCAG 1.4.11).
     #expect(OB.contrast(OB.actionHex.light, OB.surfaceHex.light) >= 3)
     #expect(OB.contrast(OB.actionHex.dark, OB.surfaceHex.dark) >= 3)
@@ -78,16 +75,16 @@ func spoken(_ step: OnboardingStep, _ state: AppState) async -> [OBAccessibility
 /// What each screen must give VoiceOver, controls and text.
 let expectedLabels: [OnboardingStep: [String]] = [
     .agent: ["Step 1 of 3: Agent", "Pick your agent", "See it work first: try scroll down", "Signed in on this Mac", "Use ChatGPT", "Check again",
-             "Configure manually", "Just looking? Use the Demo model", "Skip", "Continue"],
+             "Configure manually", "Use the Demo model", "Skip", "Continue"],
     .share: ["Step 1 of 3: Agent, what is sent", "What is sent, and to whom", "Hop sends your screen",
-             "Share: Whole screen", "Share: Private mode: one app", "Back", "I understand"],
+             "Share: Whole screen", "Share: One app", "Back", "I understand"],
     .permissions: ["Step 2 of 3: Permissions", "Let Hop see, hear and act", ControlPermission.name() + ": ", "Screen Recording: ",
                    "Microphone: ", "Back", "Continue"],
     .voice: ["Step 3 of 3: Voice", "Talk to it", "to talk, in any app", "Speech to text", "Download Parakeet v3",
-             "Cloud speech to text", "Also speak replies", "Reply voice: On this Mac", "Reply voice: OpenAI",
+             "Cloud speech to text", "Read answers out loud", "Reply voice: On this Mac", "Reply voice: OpenAI",
              "Play a test reply", "Skip", "Continue"],
     .practice: ["Practice, optional", "Try it safely", "Show me", "Practice: ", "on your screen", "Mode: Background",
-                "Mode: Guide", "Press Escape twice to stop everything", "asks first", "to open Hop from any app",
+                "Mode: Guide", "Press Escape twice to stop everything", "Asks before", "to open Hop from any app",
                 "Open Hop at login", "Remember my recent tasks", "Back", "Done"],
 ]
 
