@@ -74,7 +74,7 @@ enum SelfTest {
                 // waiting dry run then connects. Onboarding, dry-run page.
                 started = Date()
                 state.acceptDisclosure()
-                w.contentViewController = NSHostingController(rootView: OnboardingView(state: state, flow: .walked(to: .practice)))
+                w.contentViewController = NSHostingController(rootView: OnboardingView(state: state, flow: .walked(to: .voice)))
                 poll(state, window: w, out: out, deadline: Date().addingTimeInterval(timeout))
             }
         }

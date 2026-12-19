@@ -141,6 +141,9 @@ public final class BuddyModel: ObservableObject {
     /// Set with an error that has a fix (a missing permission): clicking the
     /// label pill or the cloud runs it. Any new state or label clears it.
     @Published public var fixAction: (() -> Void)?
+    /// The task Hop is working on, shown in a card under its pill while it
+    /// acts (the app fills it from its task list). The card takes no clicks.
+    @Published public var activity: ActivityCard?
     /// Where the cloud takes a click while `fixAction` is set (global coordinates).
     public var fixRect: CGRect? {
         guard fixAction != nil, visible else { return nil }

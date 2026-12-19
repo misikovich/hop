@@ -2,7 +2,9 @@ import FreefallClient
 import FreefallCore
 import SwiftUI
 
-/// Menu-bar popover: ask, pick a mode, watch the steps. Width 360.
+/// Menu-bar popover: ask, and read the answer. Width 360. The task's steps
+/// show next to Hop on screen while it acts (`ActivityCard`); History has
+/// every past task.
 struct PopoverView: View {
     @ObservedObject var state: AppState
     var openSettings: () -> Void = {}
@@ -13,12 +15,6 @@ struct PopoverView: View {
     @ViewState private var activityHeight: CGFloat = 0
     @ViewState private var answerExpanded = false
     @FocusState var askFocused: Bool
-
-    private static let dayFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "EEE"
-        return f
-    }()
 
     /// The controller for the popover or the floating window. AppKit places
     /// the popover from the view's size when the controller is attached, so
@@ -53,10 +49,12 @@ struct PopoverView: View {
             if let note = state.updateNote {
                 updateNotice(note).padding(.horizontal, 14).padding(.top, 6)
             }
-            mode.padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 12)
-            if maximumHeight != nil {
+            voiceToggles.padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 12)
+            if state.answer == nil {
+                EmptyView()
+            } else if maximumHeight != nil {
                 // Its natural height until the screen runs out; then only the
-                // answer, the steps and Recent scroll, and the controls stay.
+                // answer scrolls, and the controls stay.
                 // Keep the scroll area unconstrained until the first geometry
                 // pass measures it, avoiding a 0-height collapse pop on open.
                 ScrollView {
@@ -91,12 +89,6 @@ struct PopoverView: View {
                 Divider().overlay(P.hairline)
                 answerCard(a).padding(14)
             }
-            if let t = state.current {
-                Divider().overlay(P.hairline)
-                now(t).padding(14)
-            }
-            Divider().overlay(P.hairline)
-            recent.padding(14)
         }
     }
 
@@ -362,7 +354,8 @@ struct PopoverView: View {
         }
     }
 
-    var mode: some View {
+    /// Voice activation and Live; the Demo model says it only plans.
+    var voiceToggles: some View {
         VStack(alignment: .leading, spacing: 8) {
             if WakeModel.directory != nil {
                 wakeToggle
@@ -370,8 +363,7 @@ struct PopoverView: View {
             if state.live || !(state.voiceKeptLocal || state.voiceStaysLocal) {
                 liveToggle
             }
-            ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent)
-            if BrainLaunch.provider(named: state.provider).scripted && state.mode != .guide {
+            if BrainLaunch.provider(named: state.provider).scripted {
                 Text("The Demo model only plans. It clicks nothing")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
@@ -402,7 +394,7 @@ struct PopoverView: View {
                 Button("Copy") { state.copyAnswer() }.buttonStyle(SecondaryButton())
                 if !state.answerIsProblem {  // an error is for reading, never for typing into an app
                     Button("Insert") { state.insertAnswer() }.buttonStyle(SecondaryButton())
-                        .help("Types the answer into the field you were in, through the safety checks, in the current mode.")
+                        .help("Types the answer into the field you were in, through the safety checks.")
                 } else {
                     Button("Copy a report") { state.copyReport() }.buttonStyle(SecondaryButton())
                         .help(DiagnosticReport.contents)
@@ -415,98 +407,6 @@ struct PopoverView: View {
         .background(RoundedRectangle(cornerRadius: Theme.Radius.card).fill(P.surfaceSunken))
     }
 
-    func now(_ t: TaskRecord) -> some View {
-        TimelineView(.periodic(from: .now, by: 0.25)) { ctx in
-            VStack(alignment: .leading, spacing: 8) {
-                SectionHeader(text: "Now", trailing: AnyView(
-                    Group {
-                        if state.canStopAndEdit(t) {
-                            Button("Stop & edit") {
-                                if state.stopAndEdit(t) { askFocused = true }
-                            }
-                            .buttonStyle(LinkButton())
-                            .help("Stop the task and put your request back in the text field")
-                        }
-                    }
-                ))
-                VStack(alignment: .leading, spacing: 0) {
-                    HStack {
-                        Text(t.title).font(T.headline).foregroundStyle(P.ink).lineLimit(1)
-                        Spacer()
-                        Text(elapsed(t.duration)).font(T.callout.monospacedDigit()).foregroundStyle(P.ink2)
-                        Button { state.stop() } label: {
-                            HStack(spacing: 6) {
-                                RoundedRectangle(cornerRadius: 1.5).fill(P.cutaway).frame(width: 7, height: 7)
-                                Text("Stop")
-                            }
-                        }
-                        .buttonStyle(SecondaryButton())
-                        .fixedSize()
-                        .accessibilityLabel("Stop task")
-                    }
-                    .padding(.bottom, 8)
-                    // The latest few steps only: a long run must not grow the
-                    // box past the screen (it then turns into a window) or
-                    // push Recent away. History keeps every step.
-                    let shown = t.steps.suffix(Self.stepsShown)
-                    if t.steps.count > shown.count {
-                        let earlier = t.steps.count - shown.count
-                        Text("\(earlier) earlier step\(earlier == 1 ? "" : "s")")
-                            .font(T.caption).foregroundStyle(P.ink3).padding(.leading, 24).frame(height: 18)
-                    }
-                    ZStack(alignment: .topLeading) {
-                        Rectangle().fill(P.hairlineStrong).frame(width: 1).padding(.leading, 7.5).padding(.vertical, 8)
-                        VStack(alignment: .leading, spacing: 0) {
-                            ForEach(shown) { s in
-                                stepRow(s, time: ctx.date.timeIntervalSinceReferenceDate)
-                                    .transition(.opacity)
-                            }
-                        }
-                    }
-                    if shown.contains(where: { $0.status == .waiting }) {
-                        LiveConfirmBanner(model: state.overlay.model)
-                            .padding(.top, 8)
-                    }
-                }
-                .padding(10)
-                .background(RoundedRectangle(cornerRadius: Theme.Radius.card).fill(P.surfaceSunken))
-                .animation(Theme.Motion.soft, value: t.steps)
-            }
-        }
-    }
-
-    func stepRow(_ s: Step, time: Double) -> some View {
-        HStack(spacing: 8) {
-            StepGlyph(status: s.status, time: time).background(Circle().fill(P.surfaceSunken))
-            Text(s.text).font(s.status == .active || s.status == .waiting ? T.headline : T.body)
-                .foregroundStyle(s.status == .todo ? P.ink3 : P.ink).lineLimit(1)
-            Spacer()
-            // No per-step time here: steps planned in one model turn share its
-            // wait, so each showed the same seconds again. History has them.
-            if s.status == .waiting {
-                WaitingCountdownText(model: state.overlay.model, fallbackSeconds: state.countdown)
-            }
-        }
-        .frame(height: 24)
-        .accessibilityElement(children: .combine)
-        .accessibilityValue("\(s.status.rawValue), \(String(format: "%.1f", s.totalMs / 1000)) seconds")
-    }
-
-    var recent: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            SectionHeader(text: "Recent")
-            if state.recent.isEmpty {
-                Text("Nothing yet. Ask for something above.").font(T.callout).foregroundStyle(P.ink2).frame(height: 26)
-            }
-            ForEach(state.recent) { t in
-                RecentTaskRow(task: t, agoText: ago(t.started)) {
-                    state.selectHistoryTask(t.id)
-                    openHistory()
-                }
-            }
-        }
-    }
-
     var footer: some View {
         HStack(spacing: 14) {
             Button("History", action: openHistory).buttonStyle(LinkButton())
@@ -514,89 +414,5 @@ struct PopoverView: View {
             Spacer()
             Button("Quit") { NSApp.terminate(nil) }.buttonStyle(LinkButton())
         }
-    }
-
-    static let stepsShown = 4
-
-    func elapsed(_ s: Double) -> String { String(format: "%d:%02d", Int(s) / 60, Int(s) % 60) }
-
-    func ago(_ d: Date) -> String {
-        let s = Date().timeIntervalSince(d)
-        if s < 60 { return "now" }
-        if s < 3600 { return "\(Int(s / 60)) m" }
-        if s < 86400 { return "\(Int(s / 3600)) h" }
-        return Self.dayFormatter.string(from: d)
-    }
-}
-
-private struct WaitingCountdownText: View {
-    @ObservedObject var model: BuddyModel
-    let fallbackSeconds: Int
-
-    var body: some View {
-        let seconds = model.confirm.map { max(0, Int(ceil($0.remaining(at: BuddyModel.now)))) } ?? fallbackSeconds
-        Text("in \(seconds) s")
-            .font(T.callout.monospacedDigit())
-            .foregroundStyle(P.hold)
-    }
-}
-
-/// The pending confirmation with its buttons. Before the overlay has it,
-/// the waiting step's own countdown is enough.
-private struct LiveConfirmBanner: View {
-    @ObservedObject var model: BuddyModel
-
-    var body: some View {
-        if let confirm = model.confirm {
-            let remaining = max(0, Int(ceil(confirm.remaining(at: BuddyModel.now))))
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(confirm.summary.isEmpty ? "Confirm action" : confirm.summary)
-                        .font(T.label).foregroundStyle(P.ink).lineLimit(1)
-                    Text("Cancels in \(remaining) s")
-                        .font(T.caption.monospacedDigit()).foregroundStyle(P.hold)
-                }
-                Spacer(minLength: 4)
-                Button("Cancel") {
-                    model.answerConfirm(false, source: .click)
-                }
-                .buttonStyle(SecondaryButton())
-                Button("Now") {
-                    model.answerConfirm(true, source: .click)
-                }
-                .buttonStyle(PrimaryButton())
-            }
-            .padding(8)
-            .background(RoundedRectangle(cornerRadius: Theme.Radius.field).fill(P.surface))
-            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.field).stroke(P.hairlineStrong, lineWidth: 0.5))
-        }
-    }
-}
-
-private struct RecentTaskRow: View {
-    let task: TaskRecord
-    let agoText: String
-    let action: () -> Void
-    @ViewState private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                StepGlyph(status: task.landed ? .done : .failed)
-                Text(task.title).font(T.body).foregroundStyle(P.ink).lineLimit(1).truncationMode(.middle)
-                Spacer()
-                Text(agoText).font(T.callout.monospacedDigit()).foregroundStyle(P.ink3)
-            }
-            .padding(.horizontal, 6)
-            .frame(height: 26)
-            .background(RoundedRectangle(cornerRadius: 6).fill(hovering ? P.ink.opacity(0.06) : Color.clear))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .padding(.horizontal, -6)
-        .onHover { hovering = $0 }
-        .help(task.landed ? "Open \u{201C}\(task.title)\u{201D} in History" : (task.notes.last ?? "Stopped before it finished."))
-        .accessibilityElement(children: .combine)
-        .accessibilityHint("Opens this task in History")
     }
 }

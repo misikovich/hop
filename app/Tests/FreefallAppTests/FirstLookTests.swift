@@ -94,7 +94,7 @@ private func firstRunState() -> (AppState, () -> [String]) {
     #expect(!s.firstLook)
     #expect(s.session == nil)
     #expect(s.forcedMode == nil)
-    #expect(s.demo == .idle, "the practice page's own dry run is untouched")
+    #expect(s.demo == .idle, "the separate dry-run demo is untouched")
     #expect(s.brainProviderSpec == "openai:gpt-6-luna", "the next connect restarts the brain with the chosen model")
     #expect(!s.brainAccounts.isEmpty)
 }

@@ -369,7 +369,9 @@ final class AppState: ObservableObject {
 
     @Published var status: ConnectionStatus = .off
     @Published var label: BuddyState = .idle
-    @Published var tasks: [TaskRecord] = []
+    @Published var tasks: [TaskRecord] = [] {
+        didSet { refreshActivityCard() }
+    }
     @Published var openHistoryTaskID: String?
     @Published var draft = ""
     @Published var listening = false
@@ -498,7 +500,9 @@ final class AppState: ObservableObject {
     static let noAudioWarning = "No microphone audio"
     var confirmStarted: [String: Date] = [:]
     /// The brain session task and command ids belong to (set on connect).
-    var brainSession: String?
+    var brainSession: String? {
+        didSet { refreshActivityCard() }
+    }
 
     /// `store`: where settings persist (default: `AppState.store`, read once here).
     init(store: UserDefaults = AppState.store, memory: MemoryStore = MemoryStore(),
@@ -527,7 +531,10 @@ final class AppState: ObservableObject {
         } else {
             companion = CompanionSettings.load(from: d)
         }
-        mode = InputMode(rawValue: d.string(forKey: "mode") ?? "") ?? .background
+        // Hop always works in the background: the mode is no longer a choice
+        // in the app, so an earlier pick (Dry-run, Drive, Guide) is not restored.
+        // Dry runs stay internal (`forcedMode`: the demo, replays, self-test).
+        mode = .background
         brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
         if let saved = d.string(forKey: "provider") {
             provider = saved
@@ -817,7 +824,35 @@ final class AppState: ObservableObject {
         return "\(p.name) needs a key. Paste it in Settings > Models."
     }
 
-    var current: TaskRecord? { tasks.first { $0.state == "active" } }
+    /// The task running now: this brain session's only. A session that quit
+    /// mid-task leaves its record "active" in history for good, and that
+    /// record must never show as running (it once sat on the card for hours).
+    var current: TaskRecord? { TaskBook.activeIndex(session: brainSession, in: tasks).map { tasks[$0] } }
+
+    /// The card under Hop's pill follows the task it works on.
+    func refreshActivityCard() {
+        let card = Self.activityCard(current)
+        if overlay.model.activity != card { overlay.model.activity = card }
+    }
+
+    /// The current task as the card under Hop's pill: its request, start and
+    /// latest steps. Nil with no task or before its first step.
+    static func activityCard(_ t: TaskRecord?) -> ActivityCard? {
+        guard let t, !t.steps.isEmpty else { return nil }
+        let shown = t.steps.suffix(ActivityCard.rowsShown)
+        let faded = t.steps.dropLast(shown.count).suffix(ActivityCard.rowsFaded)
+        func row(_ step: Step) -> ActivityCard.Row {
+            let mark: ActivityCard.Mark = switch step.status {
+            case .done: .done
+            case .active: .active
+            case .waiting: .waiting
+            case .todo: .todo
+            case .failed: .failed
+            }
+            return ActivityCard.Row(id: step.id, text: step.text, mark: mark)
+        }
+        return ActivityCard(title: t.title, started: t.started, rows: shown.map(row), faded: faded.map(row))
+    }
     var runningUserTask: TaskRecord? {
         guard status == .connected, let brainSession,
               let index = TaskBook.activeIndex(session: brainSession, in: tasks),
@@ -837,7 +872,6 @@ final class AppState: ObservableObject {
         return true
     }
 
-    var recent: [TaskRecord] { Array(tasks.filter { $0.state != "active" }.prefix(3)) }
 
     // MARK: - Session
 
@@ -1226,7 +1260,6 @@ final class AppState: ObservableObject {
             return
         }
         demo = .running
-        demoInstant = false
         demoSaid = ""
         demoTaskID = nil
         forcedMode = .dryRun
@@ -1234,21 +1267,9 @@ final class AppState: ObservableObject {
         connect()
     }
 
-    /// The first value moment, before any key: an instant command in a dry
-    /// run. The brain matches "scroll down" before any model call, so it
-    /// works with no model key and makes no network call.
-    var demoInstant = false
+    /// The first look's instant command: the brain matches it before any
+    /// model call, so it works with no model key and makes no network call.
     static let instantDemoText = "scroll down"
-
-    func runInstantDemo() {
-        demo = .running
-        demoInstant = true
-        demoSaid = ""
-        demoTaskID = nil
-        forcedMode = .dryRun
-        pendingText = [PendingText(text: Self.instantDemoText)]
-        connect()
-    }
 
     // MARK: - First look (agent page, before the disclosure)
 

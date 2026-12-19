@@ -74,8 +74,20 @@ enum Shots {
             w.isOpaque = false
             w.backgroundColor = .clear
             w.contentView = host
+        case "hop-card":
+            // The label pill under Hop with the running task's card, on a plain desktop.
+            state.overlay.model.set(state: .working, text: "Working")
+            state.tasks[0].steps.insert(Step(id: "c0", line: "click 640 880", text: "Clicked Mail in the Dock", status: .done), at: 0)
+            let root = PillPreview(model: state.overlay.model)
+                .padding(32)
+                .background(Color(nsColor: .windowBackgroundColor))
+            fallbackView = AnyView(root)
+            let host = NSHostingView(rootView: root)
+            w = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize), styleMask: [.borderless],
+                         backing: .buffered, defer: false)
+            w.contentView = host
         case _ where name == "onboarding" || name.hasPrefix("onboarding-"):
-            // onboarding (agent), onboarding-share, -permissions, -voice, -practice (old names still work)
+            // onboarding (agent), onboarding-share, -permissions, -voice (old names still work)
             let step = OnboardingRender.step(named: String(name.dropFirst("onboarding".count).drop { $0 == "-" }))
             let onboardingRoot = OnboardingView(state: state, flow: .walked(to: step))
             fallbackView = AnyView(onboardingRoot)
@@ -152,7 +164,9 @@ enum Shots {
             x.waitedMs = waited
             return x
         }
-        var current = TaskRecord(id: "9", title: "Find my train tickets in Mail", state: "active", started: now.addingTimeInterval(-6), mode: "background")
+        s.brainSession = "shot"
+        var current = TaskRecord(id: "9", run: "shot/9", title: "Find my train tickets in Mail", state: "active",
+                                 started: now.addingTimeInterval(-6), mode: "background")
         current.steps = [
             step("c1", "open \"Mail\"", "Opened Mail", .done, [110, 45, 420, 75, 190, 85]),
             step("c2", "press cmd+option+f", "Focused the search field", .done, [85, 40, 510, 60, 140, 95]),

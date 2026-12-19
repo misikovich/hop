@@ -3,17 +3,17 @@ import FreefallClient
 import FreefallCore
 import SwiftUI
 
-/// First run: three steps (Agent, Permissions, Voice), then an optional
-/// practice run. FreefallCore `OnboardingFlow` holds the order and the gates.
+/// First run: three steps (Agent, Permissions, Voice). FreefallCore
+/// `OnboardingFlow` holds the order and the gates.
 /// 720 x 700, hidden title bar. The agent page and the voice page live in
 /// OnboardingAgentStep.swift and OnboardingVoiceStep.swift.
 ///
 /// Gates kept from before: nothing is captured or sent before the disclosure
 /// is accepted for everyone who would receive data (`AppState.connect()`
 /// still refuses on its own), Skip never passes the disclosure or the
-/// permissions page, and the only thing that can send (a dry run on your own
-/// screen) needs the consent at that moment. A first run that is closed or
-/// relaunched resumes on the page it left (`OnboardingFlow.resume`).
+/// permissions page, and Done needs the consent at that moment. A first run
+/// that is closed or relaunched resumes on the page it left
+/// (`OnboardingFlow.resume`).
 struct OnboardingView: View {
     @ObservedObject var state: AppState
     @StateObject var perms = PermissionsModel()
@@ -24,10 +24,6 @@ struct OnboardingView: View {
     @ViewState var keyCheck: KeyCheckPhase = .idle
     @ViewState var manualOpen: Bool?
     @ViewState var apps: [String] = []
-    @ViewState var guide: GuidePhase
-    @ViewState var guideTask: Task<Void, Never>?
-    @ViewState var launchAtLogin = false
-    @ViewState var launchNote: String?
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Environment(\.colorScheme) var scheme
     @Environment(\.onboardingStatic) var isStatic
@@ -37,17 +33,14 @@ struct OnboardingView: View {
     var finish: () -> Void
 
     static let size = CGSize(width: 720, height: 700)
-    /// The practice stage's height (PracticeStage coordinates).
-    static let practiceHeight: CGFloat = 168
     /// The hidden title bar: the traffic lights are centred in it.
     static let titleBarHeight: CGFloat = 28
 
-    init(state: AppState, flow: OnboardingFlow = OnboardingFlow(), guide: GuidePhase = .idle,
+    init(state: AppState, flow: OnboardingFlow = OnboardingFlow(),
          previewGrants: [Bool]? = nil, speechPreview: SpeechInstall? = nil, keyCheck: KeyCheckPhase = .idle,
          manualOpen: Bool? = nil, finish: @escaping () -> Void = {}) {
         self.state = state
         _flow = State(initialValue: flow)
-        _guide = State(initialValue: guide)
         _speech = StateObject(wrappedValue: SpeechModels(preview: speechPreview))
         _keyCheck = State(initialValue: keyCheck)
         _manualOpen = State(initialValue: manualOpen)
@@ -72,13 +65,10 @@ struct OnboardingView: View {
             perms.poll()
             mic.refresh()
             apps = SettingsView.appChoices(state.privateApp)
-            launchAtLogin = state.loginItem.isOn
-            launchNote = state.loginItem.note
             if !isStatic { remember(flow.step) }
         }
         .onDisappear {
             perms.stopPolling()
-            guideTask?.cancel()
             state.testVoice?.stop()
         }
         .onChange(of: flow.step) { _, step in if !isStatic { remember(step) } }
@@ -119,7 +109,6 @@ struct OnboardingView: View {
     }
 
     func complete() {
-        guideTask?.cancel()
         state.testVoice?.stop()
         state.onboarded = true
         state.onboardingResumeStep = nil
@@ -129,7 +118,7 @@ struct OnboardingView: View {
     var primaryTitle: String {
         switch flow.step {
         case .share: return "I understand"
-        case .practice: return "Done"
+        case .voice: return "Done"
         default: return "Continue"
         }
     }
@@ -137,7 +126,7 @@ struct OnboardingView: View {
     var primaryEnabled: Bool {
         switch flow.step {
         case .share: return !(state.captureMode == .app && state.sharedApp == nil)
-        case .practice: return flow.canFinish(facts)
+        case .voice: return flow.canFinish(facts)
         default: return true
         }
     }
@@ -145,7 +134,7 @@ struct OnboardingView: View {
     var primaryHint: String {
         switch flow.step {
         case .share: return "Agrees to what is sent and to whom, then goes on. Nothing is sent before this."
-        case .practice: return "Finishes setup. You can change all of this in Settings."
+        case .voice: return "Finishes setup. You can change all of this in Settings."
         case .permissions: return "Goes to Voice"
         default:
             var f = flow
@@ -155,18 +144,10 @@ struct OnboardingView: View {
 
     // MARK: - Layout
 
-    /// Only the practice page has a picture: the practice app with Hop in it.
-    var heroHeight: CGFloat {
-        flow.step == .practice ? Self.practiceHeight : 0
-    }
-
     var stepPage: some View {
         VStack(spacing: 0) {
             // The steps sit on the traffic-light row of the hidden title bar.
             topBar.frame(height: Self.titleBarHeight).padding(.leading, 88).padding(.trailing, 40)
-            if heroHeight > 0 {
-                hero.frame(height: heroHeight).frame(maxWidth: .infinity).clipped().accessibilityHidden(true)
-            }
             scrolling {
                 VStack(alignment: .leading, spacing: 0) {
                     header
@@ -207,7 +188,7 @@ struct OnboardingView: View {
 
     func tabPill(_ tab: OnboardingTab) -> some View {
         let current = flow.step.tab == tab
-        let done = flow.step.tab.map { tab.rawValue < $0.rawValue } ?? true
+        let done = tab.rawValue < flow.step.tab.rawValue
         return HStack(spacing: 6) {
             if done && !current {
                 Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold))
@@ -221,7 +202,7 @@ struct OnboardingView: View {
     }
 
     var progressLabel: String {
-        guard let tab = flow.step.tab else { return "All three steps done. Practice, optional." }
+        let tab = flow.step.tab
         return "Step \(tab.number) of \(OnboardingFlow.tabCount): \(tab.name)"
             + (flow.step == .share ? ", what is sent" : "")
     }
@@ -270,7 +251,7 @@ struct OnboardingView: View {
     var footerNote: String? {
         switch flow.step {
         case .permissions: return "\(grantedCount) of 3 allowed"
-        case .practice where !flow.canFinish(facts): return "Agree to what is sent first"
+        case .voice where !flow.canFinish(facts): return "Agree to what is sent first"
         default: return nil
         }
     }
@@ -283,7 +264,6 @@ struct OnboardingView: View {
         case .share: return "What is sent, and to whom"
         case .permissions: return grantedCount == 3 ? "All allowed" : "Let Hop see, hear and act"
         case .voice: return "Talk to it"
-        case .practice: return "Try it safely"
         }
     }
 
@@ -293,7 +273,6 @@ struct OnboardingView: View {
         case .share: shareStep
         case .permissions: permissionsStep
         case .voice: voiceStep
-        case .practice: practiceStep
         }
     }
 
@@ -441,133 +420,6 @@ struct OnboardingView: View {
         default: return nil
         }
     }
-
-    // MARK: - Practice (optional)
-
-    @ViewBuilder var practiceStep: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 12) {
-                Button { runGuide() } label: {
-                    Label(guide == .idle ? "Show me" : "Run again", systemImage: "play").labelStyle(.titleAndIcon)
-                }
-                .buttonStyle(OBSecondaryButton())
-                .disabled(guide.running)
-                .obControl(guide == .idle ? "Show me" : "Run again",
-                           hint: "Hop searches a practice directory in the picture above. Nothing on your Mac is touched.")
-                Text(demoLine ?? guide.caption).font(.callout).foregroundStyle(OB.ink2).lineLimit(1)
-                    .obLabel("Practice: \(demoLine ?? guide.caption)")
-                Spacer(minLength: 8)
-                Button(hasKey ? "Dry run on my screen" : "Try \u{201C}\(AppState.instantDemoText)\u{201D} on my screen") {
-                    hasKey ? state.runDemo() : state.runInstantDemo()
-                }
-                .buttonStyle(OBTextButton(accent: true))
-                .disabled(!flow.maySend(facts) || state.demo == .running)
-                .obControl(hasKey ? "Try a dry run on your own screen" : "Try \(AppState.instantDemoText) on your screen",
-                           hint: "Dry run: Hop looks and plans on your real screen, and clicks nothing. Uses the model you picked.")
-            }
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 12) {
-                    Text("Mode").font(.callout).foregroundStyle(OB.ink2).frame(width: 80, alignment: .leading)
-                    OBSegments(label: "Mode", options: [(InputMode.background, "Background"), (.guide, "Guide")],
-                               selection: $state.mode)
-                    Text(state.mode == .guide ? "Points where to click, you click" : "Acts in your apps while you keep working")
-                        .font(.callout).foregroundStyle(OB.ink2).lineLimit(1)
-                }
-                safetyRow(lead: HStack(spacing: 4) { OBKeycap(text: "esc", small: true); OBKeycap(text: "esc", small: true) },
-                          text: "Stops everything, any time",
-                          spoken: "Press Escape twice to stop everything, any time.")
-                safetyRow(lead: Image(systemName: "hand.raised").font(.system(size: 16)).foregroundStyle(OB.ink2),
-                          text: state.confirmRisky
-                            ? "Asks before sends, deletes, payments and passwords"
-                            : "Asking first is off. Turn it on in Settings > Safety")
-                openLine
-            }
-            VStack(spacing: 0) {
-                OBSwitch(title: "Open Hop at login", detail: launchNote,
-                         isOn: Binding(get: { launchAtLogin }, set: { on in
-                             state.loginItem.set(on)
-                             launchAtLogin = state.loginItem.isOn
-                             launchNote = state.loginItem.note
-                         }), hint: "Starts Hop when you log in")
-                    .padding(.vertical, 8)
-                Rectangle().fill(OB.line).frame(height: 1)
-                OBSwitch(title: "Remember my recent tasks", detail: nil,
-                         isOn: $state.companion.memoryEnabled, hint: "Memory of your recent tasks and stated preferences")
-                    .padding(.vertical, 8)
-            }
-            .padding(.horizontal, 16)
-            .background(RoundedRectangle(cornerRadius: 12).fill(OB.card))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(OB.line, lineWidth: 1))
-        }
-    }
-
-    func safetyRow<Lead: View>(lead: Lead, text: String, spoken: String? = nil) -> some View {
-        HStack(spacing: 12) {
-            lead.frame(width: 80, alignment: .leading).accessibilityHidden(true)
-            Text(text).font(.body).foregroundStyle(OB.ink)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-        }
-        .accessibilityElement(children: .ignore)
-        .obLabel(spoken ?? text)
-    }
-
-    /// How to open the command box later, also when the menu-bar icon hides behind the notch.
-    /// Only a shortcut that works on this Mac is offered; a clash is said plainly.
-    var openLine: some View {
-        let open = state.workingOpenShortcut
-        let fallback = "Open Hop from its menu-bar icon, or from Finder"
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
-                Group {
-                    if let open { OBKeycap(text: open.display, small: true) } else { Image(systemName: "menubar.rectangle").foregroundStyle(OB.ink2) }
-                }
-                .frame(width: 80, alignment: .leading).accessibilityHidden(true)
-                Text(open == nil ? fallback : "Opens Hop from any app")
-                    .font(.body).foregroundStyle(OB.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if let note = state.openShortcutNote {
-                Label(note, systemImage: "exclamationmark.triangle")
-                    .font(.callout).foregroundStyle(OB.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .accessibilityElement(children: .ignore)
-        .obLabel((open.map { "Press \($0.words) to open Hop from any app, even when its menu-bar icon is hidden." }
-                  ?? fallback) + (state.openShortcutNote.map { " " + $0 } ?? ""))
-    }
-
-    var demoLine: String? {
-        switch state.demo {
-        case .idle: return nil
-        case .running: return state.brainNote ?? "Planning on your screen"
-        case .done(let n, _): return state.demoInstant ? "Ran instantly. Dry run, nothing moved." : "Planned \(n) step\(n == 1 ? "" : "s"). Nothing was clicked."
-        case .failed(let why): return why
-        }
-    }
-
-    func runGuide() {
-        guideTask?.cancel()
-        guideTask = Task { @MainActor in
-            for phase in GuidePhase.script {
-                withAnimation(reduceMotion ? nil : OB.ease(0.4)) { guide = phase }
-                AccessibilityNotification.Announcement(phase.caption).post()
-                do { try await Task.sleep(for: .milliseconds(reduceMotion ? 700 : 1100)) } catch { return }
-            }
-            if state.voiceOn { state.playTestReply("Found one result: Jev Lindqvist.") }
-        }
-    }
-
-    // MARK: - Hero art
-
-    @ViewBuilder var hero: some View {
-        ZStack {
-            OB.card
-            if flow.step == .practice { PracticeStage(phase: guide) }
-        }
-        .overlay(alignment: .bottom) { Rectangle().fill(OB.line).frame(height: 1) }
-    }
 }
 
 /// A button style chosen at run time (the current permission is the primary one).
@@ -575,29 +427,6 @@ struct AnyButtonStyle: ButtonStyle {
     private let make: (Configuration) -> AnyView
     init<S: ButtonStyle>(_ style: S) { make = { AnyView(style.makeBody(configuration: $0)) } }
     func makeBody(configuration: Configuration) -> some View { make(configuration) }
-}
-
-// MARK: - The practice run
-
-/// The scripted first try: Background mode on a practice directory drawn in
-/// the window. No model, no capture, no event is posted.
-enum GuidePhase: Int, CaseIterable {
-    case idle, asked, clickField, typing, pressSearch, done
-
-    static let script: [GuidePhase] = [.asked, .clickField, .typing, .pressSearch, .done]
-
-    var running: Bool { self != .idle && self != .done }
-
-    var caption: String {
-        switch self {
-        case .idle: return "Watch it search a practice app"
-        case .asked: return "You said: search the directory for Jev"
-        case .clickField: return "Clicking the search field"
-        case .typing: return "Typing Jev"
-        case .pressSearch: return "Pressing Search"
-        case .done: return "Done. Your pointer never moved"
-        }
-    }
 }
 
 // MARK: - Environment

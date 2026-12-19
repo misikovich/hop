@@ -80,12 +80,9 @@ let expectedLabels: [OnboardingStep: [String]] = [
              "Share: Whole screen", "Share: One app", "Back", "I understand"],
     .permissions: ["Step 2 of 3: Permissions", "Let Hop see, hear and act", ControlPermission.name() + ": ", "Screen Recording: ",
                    "Microphone: ", "Back", "Continue"],
-    .voice: ["Step 3 of 3: Voice", "Talk to it", "to talk, in any app", "Speech to text", "Download Parakeet v3",
-             "Cloud speech to text", "Read answers out loud", "Reply voice: On this Mac", "Reply voice: OpenAI",
-             "Play a test reply", "Skip", "Continue"],
-    .practice: ["Practice, optional", "Try it safely", "Show me", "Practice: ", "on your screen", "Mode: Background",
-                "Mode: Guide", "Press Escape twice to stop everything", "Asks before", "to open Hop from any app",
-                "Open Hop at login", "Remember my recent tasks", "Back", "Done"],
+    .voice: ["Step 3 of 3: Voice", "Talk to it", "to talk, in any app", "Press Escape twice to stop everything",
+             "Speech to text", "Download Parakeet v3", "Cloud speech to text", "Read answers out loud",
+             "Reply voice: On this Mac", "Reply voice: OpenAI", "Play a test reply", "Back", "Done"],
 ]
 
 @MainActor
@@ -140,23 +137,4 @@ let expectedLabels: [OnboardingStep: [String]] = [
     labels = await spoken(.agent, state).map(\.label)
     #expect(labels.contains("Add Anthropic key"))
     #expect(!labels.contains { $0.hasPrefix("Use Claude") })
-}
-
-@MainActor
-@Test func practiceStageArcLiftsAndRendersStaticallyAcrossPhases() {
-    let start = PracticeStage.rest
-    let end = PracticeStage.field
-    let atStart = PracticeStage.arcPoint(from: start, to: end, progress: 0)
-    let atMid = PracticeStage.arcPoint(from: start, to: end, progress: 0.5)
-    let atEnd = PracticeStage.arcPoint(from: start, to: end, progress: 1)
-    #expect(abs(atStart.x - start.x) < 0.01 && abs(atStart.y - start.y) < 0.01)
-    #expect(abs(atEnd.x - end.x) < 0.01 && abs(atEnd.y - end.y) < 0.01)
-    let linearMidY = (start.y + end.y) / 2
-    #expect(atMid.y < linearMidY, "Hop arcs upward above the straight line between start and target")
-
-    for phase in [GuidePhase.idle, .asked, .clickField, .done] {
-        let renderer = ImageRenderer(content: PracticeStage(phase: phase).environment(\.onboardingStatic, true))
-        renderer.scale = 0.25
-        #expect(renderer.cgImage != nil, "PracticeStage failed to render in phase \(phase)")
-    }
 }

@@ -24,6 +24,16 @@ extension OnboardingView {
             }
             .accessibilityElement(children: .ignore)
             .obLabel("Hold \(state.companion.talk.words) to talk, in any app. Change it in Settings > Shortcuts.")
+            .padding(.bottom, -12)
+
+            HStack(spacing: 8) {
+                Text("Press").font(.title3).foregroundStyle(OB.ink)
+                OBKeycap(text: "esc")
+                OBKeycap(text: "esc")
+                Text("to stop everything").font(.title3).foregroundStyle(OB.ink)
+            }
+            .accessibilityElement(children: .ignore)
+            .obLabel("Press Escape twice to stop everything, any time.")
 
             speechModelList
 

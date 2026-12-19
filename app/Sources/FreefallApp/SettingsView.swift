@@ -74,14 +74,6 @@ struct SettingsView: View {
     var general: some View {
         Form {
             Section(header: FormHeader("Behaviour")) {
-                // A native control like the rest of the form. Drive is listed
-                // once Safety > Allow Drive mode is on (or while it is in use).
-                Picker("Input mode", selection: $state.mode) {
-                    ForEach(InputMode.allCases.filter { $0 != .drive || state.driveConsent || state.mode == .drive }, id: \.self) {
-                        Text($0.title).tag($0)
-                    }
-                }
-                .pickerStyle(.segmented)
                 Picker("Pointer speed", selection: $state.cursorSpeed) {
                     Text("Slow").tag(Theme.Buddy.Speed.slow)
                     Text("Normal").tag(Theme.Buddy.Speed.normal)
@@ -202,20 +194,7 @@ struct SettingsView: View {
                     Text("Without Now, the action is cancelled").font(T.callout).foregroundStyle(P.ink2)
                 }
             }
-            Toggle(isOn: $state.driveConsent) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Allow Drive mode")
-                    Text("Uses your real mouse and keyboard").font(T.callout).foregroundStyle(P.ink2)
-                }
-            }
             LabeledContent("Stop") { Text("Esc twice, always on").foregroundStyle(P.ink2) }
-            VStack(alignment: .leading, spacing: 4) {
-                Picker("Pointer tolerance", selection: $state.pointerTolerance) {
-                    ForEach(PointerTolerance.allCases, id: \.self) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                Text(state.pointerTolerance.note + " Used in Drive and Dry-run.").font(T.callout).foregroundStyle(P.ink2)
-            }
         }
     }
 

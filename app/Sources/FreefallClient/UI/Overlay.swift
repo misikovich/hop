@@ -56,6 +56,15 @@ struct PillFrameKey: PreferenceKey {
     }
 }
 
+/// The pill with the card under it: its size places them below the cloud.
+struct PillSizeKey: PreferenceKey {
+    static var defaultValue: CGSize = .zero
+    static func reduce(value: inout CGSize, nextValue: () -> CGSize) {
+        let n = nextValue()
+        if n.width > 0 && n.height > 0 { value = n }
+    }
+}
+
 struct BubbleSizeKey: PreferenceKey {
     static var defaultValue: CGSize = .zero
     static func reduce(value: inout CGSize, nextValue: () -> CGSize) {
@@ -239,7 +248,7 @@ struct OverlayRootView: View {
                 if showPill {
                     PillContent(model: model, time: pose.time)
                         .background(GeometryReader { g in
-                            Color.clear.preference(key: PillFrameKey.self, value: g.frame(in: .named("overlay")))
+                            Color.clear.preference(key: PillSizeKey.self, value: g.size)
                         })
                         .frame(width: min(max(240, size.width - 32), 660), height: 64)
                         .position(computedPillCenter)
@@ -251,11 +260,14 @@ struct OverlayRootView: View {
         }
         .coordinateSpace(name: "overlay")
         .frame(width: size.width, height: size.height)
+        .onPreferenceChange(PillSizeKey.self) { s in
+            if s.width > 0, s.height > 0,
+               abs(s.width - pillSize.width) > 0.5 || abs(s.height - pillSize.height) > 0.5 {
+                pillSize = s
+            }
+        }
         .onPreferenceChange(PillFrameKey.self) { r in
             if !r.isNull, !r.isEmpty {
-                if abs(r.width - pillSize.width) > 0.5 || abs(r.height - pillSize.height) > 0.5 {
-                    pillSize = r.size
-                }
                 model.setPillRect(r.offsetBy(dx: origin.x, dy: origin.y), for: displayID)
             } else {
                 model.setPillRect(nil, for: displayID)
@@ -350,20 +362,51 @@ struct InkLayer: View {
 struct PillContent: View {
     @ObservedObject var model: BuddyModel
     let time: Double
+
+    /// The card shows while Hop works on a task, not while it listens.
+    var card: ActivityCard? {
+        guard model.state != .listening, let a = model.activity, !a.rows.isEmpty else { return nil }
+        return a
+    }
+
     var body: some View {
         Group {
             if let c = model.confirm {
                 ConfirmPill(summary: c.summary, remaining: c.remaining(at: time), total: c.total, hovering: c.hoverStart != nil,
                             onApprove: { model.answerConfirm(true, source: $0) }, onCancel: { model.answerConfirm(false) })
                     .onHover { model.hoverConfirm($0) }
+                    .background(clickArea)
             } else if model.state != .idle && !model.labelText.isEmpty {
-                LabelPill(state: model.state, text: model.labelText, time: time, micLevel: model.micLevel, onStop: { model.onStop?() },
-                          onFix: model.fixAction)
+                VStack(spacing: 8) {
+                    LabelPill(state: model.state, text: model.labelText, time: time, micLevel: model.micLevel, onStop: { model.onStop?() },
+                              onFix: model.fixAction)
+                        .background(clickArea)
+                    if let card {
+                        ActivityCardView(card: card)
+                            .allowsHitTesting(false)
+                            .transition(.opacity.combined(with: .offset(y: -4)))
+                    }
+                }
+                .animation(Theme.Motion.snappy, value: card)
             }
         }
         .animation(Theme.Motion.snappy, value: model.state)
         .animation(Theme.Motion.snappy, value: model.confirm?.id)
     }
+
+    /// Only the pill takes clicks (`OverlayController.step`); the card lets them through.
+    var clickArea: some View {
+        GeometryReader { g in
+            Color.clear.preference(key: PillFrameKey.self, value: g.frame(in: .named("overlay")))
+        }
+    }
+}
+
+/// The pill and the card under it outside the overlay window (`--shot hop-card`).
+public struct PillPreview: View {
+    @ObservedObject var model: BuddyModel
+    public init(model: BuddyModel) { self.model = model }
+    public var body: some View { PillContent(model: model, time: 0) }
 }
 
 /// Owns the overlay windows and steps the model at 60 Hz.

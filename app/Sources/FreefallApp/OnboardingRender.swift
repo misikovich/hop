@@ -12,7 +12,6 @@ enum OnboardingRender {
     struct Shot {
         let name: String
         let step: OnboardingStep
-        var guide: GuidePhase = .idle
         /// Accessibility, Screen Recording, Microphone; nil = this Mac's real state.
         var grants: [Bool]? = [true, false, false]
         /// The speech installer as shown (no brain is asked).
@@ -28,7 +27,7 @@ enum OnboardingRender {
         case "share": return .share
         case "permissions": return .permissions
         case "voice": return .voice
-        case "modes", "try", "practice": return .practice
+        case "modes", "try", "practice": return .voice  // the old practice page
         default: return .agent  // "", "agent", "model"
         }
     }
@@ -77,9 +76,6 @@ enum OnboardingRender {
             s.speechModel = LocalSpeechModel.defaultID
             s.voiceOn = true
         },
-        Shot(name: "4-practice", step: .practice),
-        Shot(name: "4-practice-typing", step: .practice, guide: .typing),
-        Shot(name: "4-practice-done", step: .practice, guide: .done),
     ]
 
     /// A fresh state shaped like a first launch: OpenAI picked, no key, Live
@@ -122,7 +118,7 @@ enum OnboardingRender {
                 shot.setup(state)
                 let appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
                 app.appearance = appearance
-                let view = OnboardingView(state: state, flow: .walked(to: shot.step), guide: shot.guide,
+                let view = OnboardingView(state: state, flow: .walked(to: shot.step),
                                           previewGrants: shot.grants, speechPreview: shot.speech,
                                           keyCheck: shot.keyCheck, manualOpen: shot.manualOpen)
                     .environment(\.onboardingStatic, true)
