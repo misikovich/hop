@@ -459,6 +459,11 @@ public final class Executor {
             return replaceSelection(selection, text: text, pid: pid, requested: nil, planned: planned)
         }
         let app = AXNode.application(pid: pid)
+        let clicks = planned.contains { $0.kind == .mouseDown || $0.kind == .mouseUp }
+        let pointerInput = clicks || planned.contains { $0.kind == .scroll }
+        // Chromium apps (browsers, Electron) show their page's elements to
+        // AX only once asked; a button can then be pressed without a click.
+        if clicks, preferAX { SecureFieldMask.enableManualAccessibility(pid: pid) }
 
         // AX first.
         switch preferAX ? cmd : .wait(ms: 0) {
@@ -487,6 +492,18 @@ public final class Executor {
             break
         }
 
+        // Chromium drops mouse and scroll events posted to its process: they
+        // would report ok and do nothing. Use the pointer instead, then put it
+        // back, but only where the input can land nowhere else.
+        if pointerInput, dropsProcessClicks(pid) {
+            return clickWithPointer(planned, pid: pid, cursor: cursor)
+        }
+        // Most apps ignore a scroll posted to their process too (WebKit,
+        // many AppKit views). Where the pointer can reach it, scroll with it.
+        if !clicks, planned.contains(where: { $0.kind == .scroll }), pointerCanReach(pid, planned) {
+            return clickWithPointer(planned, pid: pid, cursor: cursor)
+        }
+
         // Fallback: events to the process; the real pointer stays put.
         let t = clock.now()
         do {
@@ -499,6 +516,80 @@ public final class Executor {
         var observed: [String: String] = ["pid": String(pid)]
         if let f = app.focused { observed.merge(f.summary.mapValues { $0 }, uniquingKeysWith: { a, _ in a }) }
         return ExecOutcome(ok: true, via: planned.isEmpty ? "noop" : "pid-events", postedAt: t, observed: observed, planned: planned, cursor: cursor)
+    }
+
+    /// Apps that ignore mouse and scroll events posted to their process
+    /// (CGEventPostToPid): Chromium browsers and Electron apps. Keys still reach them.
+    /// Replaceable in tests.
+    public lazy var dropsProcessClicks: (pid_t) -> Bool = { pid in
+        let app = NSRunningApplication(processIdentifier: pid)
+        return SecureFieldMask.isChromium(bundle: app?.bundleURL)
+            || app?.bundleIdentifier.map(SecureFieldMask.chromiumBrowsers.contains) == true
+    }
+
+    static let backgroundClickRefused =
+        "background_click_unavailable: this app ignores clicks and scrolls sent in the background and its window is not in front at that point; ask the user to bring it forward or to use Drive"
+
+    /// A Background click or scroll for an app that drops process events:
+    /// real (HID) events, then the pointer goes back where the user left it.
+    /// Only when the app is in front and its own window is on top at every
+    /// point, so the input can land nowhere else. (A scroll goes to the window
+    /// under the pointer: its planned move puts the pointer there first.)
+    func clickWithPointer(_ planned: [OSEvent], pid: pid_t, cursor: CGPoint?) -> ExecOutcome {
+        func refuse() -> ExecOutcome {
+            ExecOutcome(ok: false, error: Self.backgroundClickRefused, via: "none", planned: planned, cursor: cursor)
+        }
+        guard pointerCanReach(pid, planned) else { return refuse() }
+        let back = pointerLocation()
+        let t = clock.now()
+        defer {
+            // Let the window server take the click before the pointer moves back.
+            usleep(20_000)
+            pointerReturn(CGPoint(x: back.x, y: back.y))
+        }
+        do {
+            try postAll(planned, to: .system)
+        } catch {
+            return ExecOutcome(ok: false, error: "\(error)", via: "hid-events", planned: planned, cursor: cursor)
+        }
+        return ExecOutcome(ok: true, via: "hid-events", postedAt: t, observed: ["pid": String(pid), "pointer": "returned"],
+                           planned: planned, cursor: cursor)
+    }
+
+    /// The app is in front and its own window is on top at every point of
+    /// `planned`, so pointer input there can land nowhere else.
+    func pointerCanReach(_ pid: pid_t, _ planned: [OSEvent]) -> Bool {
+        guard frontmostPID() == pid, let stack = clickWindows(pid) else { return false }
+        return CaptureSource.offTarget(planned, stack: stack, pointer: pointerLocation()) == nil
+    }
+
+    /// Puts the real pointer back after `clickWithPointer`. Replaceable in tests.
+    public var pointerReturn: (CGPoint) -> Void = { _ = CGWarpMouseCursorPosition($0) }
+
+    /// Every window a HID click could land on, front to back, marked when
+    /// `pid` owns it. Replaceable in tests.
+    public lazy var clickWindows: (pid_t) -> [StackedWindow]? = { [unowned self] pid in
+        guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return nil
+        }
+        let own = OwnWindows.snapshot()
+        let rows = Self.droppingFullScreenChrome(info, displays: Displays.all().map { CGRect(x: $0.x, y: $0.y, width: $0.widthPt, height: $0.heightPt) })
+        return Self.clickStack(rows, target: pid, own: self.ownPID, ownClickThrough: own.clickThrough, ownTakingClicks: own.takingClicks)
+    }
+
+    /// The Dock and the Window Server keep invisible windows over each whole
+    /// display (layer 20 and up) that never take a click: they would block
+    /// every point. Their smaller windows (the Dock itself, the menu bar) stay.
+    static func droppingFullScreenChrome(_ info: [[String: Any]], displays: [CGRect],
+                                         isChrome: (pid_t, String?) -> Bool = Apps.isSystemChromeProcess) -> [[String: Any]] {
+        info.filter { w in
+            guard let layer = (w[kCGWindowLayer as String] as? NSNumber)?.intValue, layer >= Int(CGWindowLevelForKey(.dockWindow)),
+                  let pid = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                  isChrome(pid, w[kCGWindowOwnerName as String] as? String),
+                  let b = w[kCGWindowBounds as String] as? [String: CGFloat] else { return true }
+            let r = CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0)
+            return !displays.contains { r.contains($0) }
+        }
     }
 
     /// Press a button-like element, or focus a text element.

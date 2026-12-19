@@ -5,6 +5,9 @@
                             a single loud enough moment
   clean_transcript(text)    drops the non-speech tags speech-to-text writes for
                             noise ("[BLANK_AUDIO]", "(coughing)", "[gunshot]", "♪")
+                            and a leaked wake phrase ("hop hop, open Safari")
+  is_wake_only(text)        True for "hop", "hop hop hop": the user was calling
+                            Hop, so the app listens again instead of planning
   is_stop(text)             True when the whole utterance is a stop word
                             ("stop", "arrête", "توقف" ...): the session stops
                             the running task instead of starting a new one
@@ -33,31 +36,44 @@ def heard_speech(pcm: bytes, rate: int) -> bool:
 
 # [BLANK_AUDIO], [ Silence ], (coughs), (music), *laughs*, ♪ ... ♪
 _TAGS = re.compile(r"\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|[♪♫]+")
+# The wake phrase as speech-to-text writes it: "hop", "Hey hop", "хоп".
+_WAKE_WORD = r"(?:(?:hey|ok|okay|эй|хей)[,.:;!?]?\s+)?(?:hop|хоп)"
 _WAKE_PREFIX = re.compile(
-    r"^(?:(?:hey|ok|okay|эй|хей)[,.:;!?]?\s+)?(?:hop|хоп)(?:[,.:;!?]+\s*|[—–\-]+\s+|\s+)(.+)$",
+    rf"^{_WAKE_WORD}(?:[,.:;!?]+\s*|[—–\-]+\s+|\s+)(.+)$",
     re.IGNORECASE | re.DOTALL,
 )
+# Nothing but the wake phrase, once or repeated: "Hop.", "hop hop hop", "Hey hop! Hop?"
+_WAKE_ONLY = re.compile(rf"^(?:{_WAKE_WORD}(?:[\s,.:;!?…—–\-]+|$))+$", re.IGNORECASE)
 
 
 def strip_wake_prefix(text: str) -> str:
-    """Strip a leaked leading wake phrase ("hop", "hey hop", "хоп") when
-    followed by a command; leave bare wake words untouched."""
+    """Strip a leaked leading wake phrase ("hop", "hey hop", "хоп"), repeated
+    too ("hop, hop, open safari"), when followed by a command; leave a bare
+    wake phrase untouched."""
     s = (text or "").strip()
-    m = _WAKE_PREFIX.match(s)
-    if not m:
-        return s
-    rest = m.group(1).strip()
-    if not any(unicodedata.category(ch)[0] in "LN" for ch in rest):
-        return s
-    return rest
+    while m := _WAKE_PREFIX.match(s):
+        rest = m.group(1).strip()
+        if not any(unicodedata.category(ch)[0] in "LN" for ch in rest):
+            break
+        s = rest
+    return s
+
+
+def is_wake_only(text: str) -> bool:
+    """True when the user said only the wake phrase ("hop", "hop hop hop"):
+    they were calling Hop, not asking for anything yet."""
+    words = " ".join(_TAGS.sub(" ", text or "").split())
+    return bool(words) and _WAKE_ONLY.match(words) is not None
 
 
 def clean_transcript(text: str) -> str:
-    """The spoken words only; "" when the transcript holds nothing but noise tags."""
+    """The spoken words only; "" when the transcript holds nothing but noise
+    tags or the wake phrase (`is_wake_only`): neither is a request."""
     words = _TAGS.sub(" ", text or "")
     if not any(unicodedata.category(ch)[0] in "LN" for ch in words):
         return ""
-    return strip_wake_prefix(" ".join(words.split()))
+    text = strip_wake_prefix(" ".join(words.split()))
+    return "" if is_wake_only(text) else text
 
 
 def _norm(text: str) -> str:

@@ -4,6 +4,44 @@ import Testing
 @testable import FreefallCore
 
 @Suite struct PlanningTakeoverTests {
+    /// The Stop button ends the task and then the session is ready again:
+    /// once the brain answers with Paused, nothing stays paused. Esc twice
+    /// stays stopped.
+    @MainActor @Test func stopButtonIsReadyForTheNextRequestOnceTheBrainStops() {
+        var cfg = SessionConfig()
+        cfg.mode = .dryRun
+        cfg.captureEnabled = false
+        let overlay = OverlayController()
+        let s = ClientSession(config: cfg, overlay: overlay)
+        var resumed = 0
+        var labels: [String] = []
+        s.events.inputResumed = { resumed += 1 }
+        s.events.label = { labels.append($0.label) }
+        s.handle(Envelope(type: EventType.labelUpdated, ts: 0, data: ["label": "Working"]))
+        s.userStop()
+        #expect(s.stopped && s.stopRecovery != nil && resumed == 0)
+        // A command still on its way before the brain's stop is refused.
+        #expect(s.backend(for: WireCommand(cmdID: "late", line: "press a", frameSeq: nil, mode: "dry-run")) == nil)
+        s.handle(Envelope(type: EventType.labelUpdated, ts: 1, data: ["label": "Paused"]))
+        #expect(!s.stopped && s.stopRecovery == nil && resumed == 1)
+        #expect(labels.last == "Idle" && overlay.model.state == .idle)
+
+        s.userInput(.killAll)
+        s.handle(Envelope(type: EventType.labelUpdated, ts: 2, data: ["label": "Paused"]))
+        #expect(s.stopped && resumed == 1 && labels.last == "Paused")
+        s.close()
+    }
+
+    @MainActor @Test func stopButtonRecoversWithoutTheBrainsAnswer() async throws {
+        let s = ClientSession(config: SessionConfig())
+        var resumed = 0
+        s.events.inputResumed = { resumed += 1 }
+        s.userStop()
+        try await Task.sleep(nanoseconds: UInt64((ClientSession.stopRecoveryDelay + 0.3) * 1_000_000_000))
+        #expect(!s.stopped && resumed == 1)
+        s.close()
+    }
+
     @MainActor @Test func stopPendingPlanningBeforeTheFirstCommand() {
         var cfg = SessionConfig()
         cfg.mode = .drive

@@ -28,8 +28,16 @@ final class WakeGate {
     private var steadyLo = 0.0
     private var steadyHi = 0.0
     private(set) var didSelfReset = false
+    /// The wake chime rings for about this long right after a detection. The
+    /// microphone hears it, so it never counts as the user starting to speak
+    /// (their words are still kept and sent). 0 when no chime plays.
+    let chimeHoldMS: Int
+    private var chimeHold = 0
 
-    init(_ detector: WakeDetecting) { self.detector = detector }
+    init(_ detector: WakeDetecting, chimeHoldMS: Int = 0) {
+        self.detector = detector
+        self.chimeHoldMS = chimeHoldMS
+    }
 
     private static func db(_ data: Data) -> Double {
         let power = data.withUnsafeBytes { raw in
@@ -46,6 +54,16 @@ final class WakeGate {
         reset(selfReset: false)
     }
 
+    /// Open a request turn with no detection: the user said only the wake
+    /// phrase ("hop hop"), so what they say next is the request. No audio
+    /// from before this call is kept.
+    func listen() {
+        reset(selfReset: false)
+        cooldown = 0
+        turn = true
+        chimeHold = chimeHoldMS
+    }
+
     private func reset(selfReset: Bool) {
         detector.reset()
         history.removeAll()
@@ -60,6 +78,7 @@ final class WakeGate {
         steadyMS = 0
         steadyLo = 0.0
         steadyHi = 0.0
+        chimeHold = 0
         didSelfReset = selfReset
     }
 
@@ -125,7 +144,9 @@ final class WakeGate {
         detector.reset()
         turn = true
         emit(.detected)
+        // Recorded before the chime: these blocks count as they are.
         for part in initial { command(part, emit: emit) }
+        chimeHold = chimeHoldMS
     }
 
     private func command(_ data: Data, emit: (Event) -> Void) {
@@ -138,7 +159,9 @@ final class WakeGate {
         if !streaming {
             history.append(data)
             if history.count > Self.historyLimit { history.removeFirst() }
-            if speech {
+            if chimeHold > 0 {
+                chimeHold -= Self.blockMS  // the chime, or the user over it: decided after
+            } else if speech {
                 voiced += Self.blockMS
                 peakDB = max(peakDB, db)
             } else {

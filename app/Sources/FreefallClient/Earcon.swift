@@ -1,8 +1,9 @@
 import AppKit
 import Foundation
 
-/// Subtle, zero-asset synthesized earcons (~60–90 ms) for hands-free voice
-/// feedback. Cached WAV data is played off the main thread without touching
+/// Zero-asset synthesized earcons for hands-free voice feedback: a two-note
+/// wooden chime that rises when Hop starts listening and falls when it
+/// sends, and short blips for errors and confirmations. Cached WAV data is played off the main thread without touching
 /// AVAudioEngine or hijacking the audio session.
 public enum Earcon {
     public enum Cue: CaseIterable, Sendable {
@@ -13,8 +14,9 @@ public enum Earcon {
     private static var sounds: [Cue: NSSound] = [:]
 
     private static let cache: [Cue: Data] = [
-        .wake: synthesize([(587.33, 0.0, 0.032, 0.16), (880.0, 0.030, 0.042, 0.18)]),
-        .submit: synthesize([(523.25, 0.0, 0.028, 0.14), (659.25, 0.026, 0.034, 0.15)]),
+        // G5 then D6 (up a fifth); D6 then G5 (down a fifth).
+        .wake: chime([(783.99, 0.0, 0.12), (1174.66, 0.085, 0.12)], length: 0.55),
+        .submit: chime([(1174.66, 0.0, 0.09), (783.99, 0.08, 0.11)], length: 0.50),
         .error: synthesize([(329.63, 0.0, 0.038, 0.16), (220.0, 0.042, 0.048, 0.14)]),
         .confirm: synthesize([(523.25, 0.0, 0.036, 0.14), (783.99, 0.044, 0.052, 0.16)]),
     ]
@@ -43,6 +45,27 @@ public enum Earcon {
     /// Cached mono 24 kHz PCM16 WAV bytes for `cue`.
     public static func wavData(for cue: Cue) -> Data {
         cache[cue] ?? Data()
+    }
+
+    /// Struck wooden bars: a sine with a quick 4th-harmonic knock at the
+    /// start, a 2 ms attack and an exponential ring-out (`decay` seconds).
+    private static func chime(_ notes: [(freq: Double, start: Double, decay: Double)], length: Double, peak: Double = 0.32) -> Data {
+        let count = Int(length * Double(sampleRate))
+        var buffer = [Double](repeating: 0, count: count)
+        for note in notes {
+            let first = Int(note.start * Double(sampleRate))
+            for i in 0..<(count - first) {
+                let t = Double(i) / Double(sampleRate)
+                let env = min(1, t / 0.002) * exp(-t / note.decay)
+                let wave = sin(2 * .pi * note.freq * t) + 0.25 * sin(2 * .pi * 4 * note.freq * t) * exp(-t / 0.03)
+                buffer[first + i] += wave * env
+            }
+        }
+        let fade = Int(0.008 * Double(sampleRate))
+        for i in 0..<fade { buffer[count - 1 - i] *= Double(i) / Double(fade) }
+        let top = buffer.map(abs).max() ?? 1
+        let pcm = buffer.map { Int16(($0 / max(top, 1e-9) * peak * 32767).rounded()).littleEndian }
+        return makeWAV(pcm: pcm, sampleRate: sampleRate)
     }
 
     private static func synthesize(_ notes: [(freq: Double, start: Double, duration: Double, amp: Double)]) -> Data {

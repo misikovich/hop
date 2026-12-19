@@ -223,3 +223,28 @@ def test_typed_text_is_unchanged_by_the_spoken_path():
 def test_a_bad_spoken_flag_is_refused(data):
     with pytest.raises(ValueError):
         _receive(data)
+
+
+def test_only_the_wake_phrase_listens_again_instead_of_planning():
+    """ "hop hop hop" said while calling Hop is never a task: the app is told
+    to listen again (wake_only), and nothing starts."""
+
+    async def run():
+        s = Session(Config(stt="off"))
+        events, started = [], []
+
+        async def emit(kind, **data):
+            events.append((kind, data))
+
+        async def start(text, **kw):
+            started.append(text)
+
+        s.emit = emit
+        s.start = start
+        await s.listen(b"", transcript="Hop. Hop, hop.")
+        await s.close()
+        return events, started
+
+    events, started = asyncio.run(run())
+    assert not started
+    assert events == [("error", {"code": "wake_only", "message": "Listening. Say your request."})]

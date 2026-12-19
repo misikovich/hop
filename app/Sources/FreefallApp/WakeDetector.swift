@@ -17,8 +17,10 @@ enum WakeModel {
     // The spotter timestamps phones in 40 ms steps. A short "Hop" can
     // span six steps depending on where it lands in the audio stream.
     // Put the cutoff between steps to tolerate Float timestamp rounding.
+    // A rounded "Hop" (close to "hope") often spans 0.28 s in real speech:
+    // 0.26 rejected those without stopping any false wake.
     static func acceptsMatch(keyword: String, phoneSpan: Float, singleWordHop: Bool = false) -> Bool {
-        if keyword == "rounded" { return phoneSpan <= 0.26 }
+        if keyword == "rounded" { return phoneSpan <= 0.34 }
         if keyword == "short" { return phoneSpan <= 0.34 }
         if keyword == "open" { return phoneSpan <= 0.48 }
         if singleWordHop && keyword == "wake" { return phoneSpan <= 0.48 }
@@ -97,7 +99,11 @@ final class SherpaWakeDetector: WakeDetecting {
         config.max_active_paths = 8
         config.num_trailing_blanks = 1
         config.keywords_score = singleWordHop ? 1.4 : 1.25
-        config.keywords_threshold = singleWordHop ? 0.16 : 0.20
+        // Replayed against a recording of real "Hop"s and 106 s of speech full
+        // of near words ("shop", "hope", "hip hop"): 0.06 woke on 17 where
+        // 0.16 woke on 12, with the same false wakes. A higher score or more
+        // active paths added false wakes quickly.
+        config.keywords_threshold = singleWordHop ? 0.06 : 0.20
 
         // The C API copies the strings during creation.
         var strings: [UnsafeMutablePointer<CChar>] = []

@@ -345,6 +345,8 @@ The companion shows what Freefall is doing at a glance:
 
 In Background mode, Freefall checks that Cmd+A selected the entire text field before replacing its contents.
 
+Chromium browsers (Chrome, Helium, Arc, Brave, Edge) and Electron apps ignore clicks sent to them in the background. Freefall presses their buttons through Accessibility when it can. Otherwise, when that app is in front and nothing covers the spot, it clicks with the real pointer and moves the pointer straight back. If the app is behind another window, the click is refused with a clear reason instead of silently doing nothing.
+
 Background mode is tested end to end against `FixtureApp`, a small test app in the package: Freefall typed into its search field and pressed Search, the result label read back "Results for Jev" through Accessibility, and the frontmost app stayed the same.
 
 For scripts and CI there is a headless client with the same stack and no UI:

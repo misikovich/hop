@@ -94,6 +94,9 @@ public struct GuideMark: Equatable, Sendable {
 /// What the UI (or freefall-client) hears about. All callbacks run on the main queue.
 public struct SessionEvents {
     public var inputStopped: () -> Void = {}
+    /// The Stop button's stop finished: the session takes the next request
+    /// (and the app can listen for the wake phrase again).
+    public var inputResumed: () -> Void = {}
     public var log: (String) -> Void = { _ in }
     public var connected: (SessionCreated) -> Void = { _ in }
     public var disconnected: (String) -> Void = { _ in }
@@ -135,6 +138,11 @@ public final class ClientSession {
     /// `close()` ran. Unlike `stopped`, which the user's Stop and Escape set
     /// too, it never clears.
     private(set) var closed = false
+    /// The Stop button ran and the session is waiting to be ready again:
+    /// for the brain's Paused (its stop finished) or, failing that, a short
+    /// timer. Until then a command still on its way is refused.
+    private(set) var stopRecovery: DispatchWorkItem?
+    static let stopRecoveryDelay: TimeInterval = 1.5
     private var planning = false
     private var takeoverPending = false
     var acceptsTakeover: Bool {
@@ -322,6 +330,7 @@ public final class ClientSession {
     }
 
     public func close() {
+        cancelStopRecovery()
         stopped = true
         closed = true
         events.inputStopped()
@@ -602,6 +611,7 @@ public final class ClientSession {
     }
 
     public func resumeInput() {
+        cancelStopRecovery()
         stopped = false
         tap?.resetKillSwitch()
     }
@@ -772,6 +782,7 @@ public final class ClientSession {
     /// Start the always-on live session (voice + screen). Audio then goes to
     /// the live model continuously via `sendAudio`; no `endAudio` needed.
     public func startLive(provider: String? = nil) {
+        cancelStopRecovery()
         stopped = false
         tap?.resetKillSwitch()
         send(EventType.liveStart, LiveStart(provider: provider, speak: speakLive))
@@ -1114,8 +1125,13 @@ public final class ClientSession {
                     takeoverPending = false
                     halt(nack: nil)
                 }
-                overlay?.model.setLabel(Self.shownLabel(l.label, microphoneOpen: microphoneCapturing), detail: l.detail)
-                events.label(l)
+                // The brain finished the Stop button's stop: nothing is
+                // paused, the companion rests until the next request.
+                let afterStop = l.label == "Paused" && stopRecovery != nil
+                if afterStop { finishUserStop() }
+                let shown = afterStop ? LabelUpdated(label: AgentLabel.idle.rawValue) : l
+                overlay?.model.setLabel(Self.shownLabel(shown.label, microphoneOpen: microphoneCapturing), detail: shown.detail)
+                events.label(shown)
             }
         case EventType.commands:
             guard !takeoverPending else { return }  // old commands may still be in flight
@@ -1191,6 +1207,12 @@ public final class ClientSession {
                     }
                 }
                 if e.code == "insert" || e.code == "bad_event" { insertPending = false }  // that Insert will not come down
+                if e.code == "wake_only" {
+                    // Not a failure: the app listens again (or says why it cannot).
+                    if overlay?.model.state == .thinking { overlay?.model.set(state: .idle) }
+                    events.error(e)
+                    return
+                }
                 // A plain line that fits; the app puts the whole reason in the answer card.
                 overlay?.model.showError(CompanionNotice.error(code: e.code, message: e.message).short)
                 events.error(e)
@@ -1589,6 +1611,7 @@ public final class ClientSession {
         case .ignore: return
         case .interrupt: halt(nack: .userInput)
         case .killAll:
+            cancelStopRecovery()  // Esc twice stays stopped until the user starts again
             halt(nack: .escape)
             stopped = true
             events.inputStopped()
@@ -1596,10 +1619,33 @@ public final class ClientSession {
         }
     }
 
+    /// The Stop button: the task, its queued commands and any listening
+    /// turn end. Unlike Esc twice nothing stays paused: once the brain says
+    /// its stop finished (or `stopRecoveryDelay` passes) the session takes
+    /// the next request, by voice too.
     public func userStop() {
         stopped = true
         halt(nack: .escape)
         events.inputStopped()
+        overlay?.model.set(state: .idle)
+        cancelStopRecovery()
+        let work = DispatchWorkItem { [weak self] in self?.finishUserStop() }
+        stopRecovery = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.stopRecoveryDelay, execute: work)
+    }
+
+    func finishUserStop() {
+        guard stopRecovery != nil else { return }
+        cancelStopRecovery()
+        guard stopped, !closed else { return }
+        stopped = false
+        tap?.resetKillSwitch()
+        events.inputResumed()
+    }
+
+    private func cancelStopRecovery() {
+        stopRecovery?.cancel()
+        stopRecovery = nil
     }
 
     /// Cancel pending work, release held input, tell the brain.

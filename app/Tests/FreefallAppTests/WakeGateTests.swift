@@ -31,7 +31,8 @@ private final class Spotter: WakeDetecting {
     for span: Float in [0.12, 0.16, 0.20, 0.240001] {
         #expect(WakeModel.acceptsMatch(keyword: "rounded", phoneSpan: span))
     }
-    #expect(!WakeModel.acceptsMatch(keyword: "rounded", phoneSpan: 0.28))
+    #expect(WakeModel.acceptsMatch(keyword: "rounded", phoneSpan: 0.28))
+    #expect(!WakeModel.acceptsMatch(keyword: "rounded", phoneSpan: 0.36))
     for span: Float in [0.12, 0.24, 0.36, 0.48] {
         #expect(WakeModel.acceptsMatch(keyword: "open", phoneSpan: span))
     }
@@ -171,6 +172,44 @@ private final class Spotter: WakeDetecting {
     for _ in 0..<50 { push(silence) }
     #expect(events.last == .end)
     #expect(events.filter { $0 == .end }.count == 1)
+}
+
+@Test func wakeListenOpensATurnWithoutDetectionOrOldAudio() {
+    let model = Spotter(), gate = WakeGate(model)
+    var events: [WakeGate.Event] = []
+    func push(_ data: Data) { gate.feed(data) { events.append($0) } }
+    let before = wakeBlock(-30, tag: 7)  // an earlier "hop": never part of the request
+    for _ in 0..<5 { push(before) }
+    gate.listen()
+    let request = wakeBlock(-30, tag: 9)
+    for _ in 0..<5 { push(request) }
+    for _ in 0..<20 { push(silence) }
+    #expect(!events.contains(.detected))
+    #expect(!events.contains(.audio(before)))
+    #expect(events.contains(.audio(request)))
+    #expect(events.last == .end)
+}
+
+@Test func wakeChimeNeverStartsARequestButSpeechOverItIsKept() {
+    let model = Spotter(), gate = WakeGate(model, chimeHoldMS: 480)
+    var events: [WakeGate.Event] = []
+    func push(_ data: Data) { gate.feed(data) { events.append($0) } }
+    model.hit = 0
+    push(wakeBlock(-30))
+    let chime = wakeBlock(-40, tag: 3)
+    for _ in 0..<8 { push(chime) }  // 320 ms of chime, then nothing
+    for _ in 0..<90 { push(silence) }
+    #expect(events == [.detected, .timeout])
+
+    events.removeAll()
+    gate.reset()
+    for _ in 0..<25 { push(silence) }
+    model.hit = 0
+    push(wakeBlock(-30))
+    let words = wakeBlock(-30, tag: 5)  // the user talks over the chime
+    for _ in 0..<15 { push(words) }
+    #expect(events.first == .detected)
+    #expect(events.filter { $0 == .audio(words) }.count >= 12)  // the words under the chime are sent too
 }
 
 @Test func wakeResetDropsAllPendingSpeech() {

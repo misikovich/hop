@@ -1115,6 +1115,11 @@ final class AppState: ObservableObject {
             guard let self, let s, self.session === s else { return }
             self.suspendWake(cancel: false)
         }
+        s.events.inputResumed = { [weak self, weak s] in
+            // The Stop button's stop finished: listen for the wake phrase again.
+            guard let self, let s, self.session === s else { return }
+            self.armWake()
+        }
         s.events.disconnected = { [weak self, weak s] why in
             // A session we closed on purpose (reconnect, demo) reports late; ignore it.
             guard let self, let s, self.session === s else { return }
@@ -1155,6 +1160,12 @@ final class AppState: ObservableObject {
         }
         s.events.error = { [weak self] e in
             self?.wakeAwaitingTranscript = false
+            if e.code == "wake_only" {
+                // Only "hop" was heard: listen for the request itself.
+                guard let self, !self.wakeListenAgain() else { return }
+                self.overlay.model.showError("Heard only “Hop”. Say your request after it.")
+                return
+            }
             if e.code == "insert" || e.code == "bad_event" { self?.insertFinished(ok: false, dryRun: false) }
             // The overlay shows the short line (ClientSession); when that
             // line could not say it all, the card has the whole reason.

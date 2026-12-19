@@ -23,7 +23,7 @@ from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
 from ..audio.streaming import supports_streaming
 from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_stays_local
-from ..audio.utterance import clean_transcript, heard_speech, is_stop
+from ..audio.utterance import clean_transcript, heard_speech, is_stop, is_wake_only
 from ..brain import BrainConfig
 from ..brain.loop import REFUSED_STUCK
 from ..brain.prompt import BACKGROUND_HINT
@@ -769,7 +769,12 @@ class Session:
                 text = await self.transcribe(pcm) if heard_speech(pcm, 24000) else ""
             # Speech-to-text writes noise as tags ("[BLANK_AUDIO]", "(coughing)"):
             # those are not a request, so nothing is planned for them.
-            text = clean_transcript(text)
+            heard, text = text, clean_transcript(text)
+            if not text and is_wake_only(heard):
+                # "hop hop": they were calling Hop and are about to ask. The
+                # app opens the microphone again; nothing is planned for it.
+                await self.emit("error", code="wake_only", message="Listening. Say your request.")
+                return
             if not text:
                 await self.emit("error", code="audio", message="No speech heard")
                 return

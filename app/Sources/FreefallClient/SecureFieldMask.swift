@@ -855,7 +855,22 @@ public final class SecureFieldMask: @unchecked Sendable {
         "company.thebrowser.Browser",  // Arc
         "com.vivaldi.Vivaldi",
         "com.operasoftware.Opera", "com.operasoftware.OperaGX",
+        "net.imput.helium",  // Helium
     ]
+
+    /// Built on Chromium (a browser or an Electron app), whatever its bundle
+    /// id: Chromium names its helpers "<Name> Helper (Renderer).app" inside
+    /// "Contents/Frameworks/<Name> Framework.framework/Helpers".
+    static func isChromium(bundle: URL?) -> Bool {
+        guard let frameworks = bundle?.appendingPathComponent("Contents/Frameworks") else { return false }
+        let fm = FileManager.default
+        guard let names = try? fm.contentsOfDirectory(atPath: frameworks.path) else { return false }
+        return names.contains { name in
+            guard name.hasSuffix(".framework") else { return false }
+            let helpers = frameworks.appendingPathComponent(name).appendingPathComponent("Helpers")
+            return (try? fm.contentsOfDirectory(atPath: helpers.path))?.contains { $0.hasSuffix("Helper (Renderer).app") } ?? false
+        }
+    }
 
     /// Is this app asked for AXManualAccessibility: a Chromium browser, or an
     /// app built on Electron.
@@ -885,8 +900,9 @@ public final class SecureFieldMask: @unchecked Sendable {
             guard !manual.skipped.contains(id) else { return }
             let running = NSRunningApplication(processIdentifier: pid)
             let framework = running?.bundleURL?.appendingPathComponent("Contents/Frameworks/Electron Framework.framework")
+            let electron = framework.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
             guard wantsManualAccessibility(bundleID: running?.bundleIdentifier,
-                                           electron: framework.map { FileManager.default.fileExists(atPath: $0.path) } ?? false)
+                                           electron: electron || isChromium(bundle: running?.bundleURL))
             else {
                 manual.skipped.insert(id)
                 return

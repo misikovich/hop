@@ -797,6 +797,19 @@ def test_strip_wake_prefix_and_clean_transcript():
     assert is_stop("хоп, стоп")
 
 
+def test_repeated_wake_words_are_never_a_request():
+    """Calling "hop, hop, hop" before Hop listens must not plan "hop hop"."""
+    from freefall.audio.utterance import clean_transcript, is_wake_only, strip_wake_prefix
+
+    for said in ("hop", "Hop.", "hop hop hop", "Hop. Hop. Hop.", "Hey hop! Hop?", "хоп хоп", "[BLANK_AUDIO] hop hop"):
+        assert is_wake_only(said), said
+        assert clean_transcript(said) == "", said
+    assert strip_wake_prefix("Hop, hop, open Safari") == "open Safari"
+    assert clean_transcript("hop hop hop open notes") == "open notes"
+    for said in ("hopping over", "hop-on", "hop stop", "open hop", ""):
+        assert not is_wake_only(said), said
+
+
 def test_local_whisper_closes_loopback_client_after_transcribe(offline, whisper, monkeypatch):
     stt = LocalWhisper("whisper-1", whisper.url, "es")
     pcm = b"\x00\x00" * 1600

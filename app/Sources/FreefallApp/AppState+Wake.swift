@@ -18,12 +18,12 @@ final class WakeRun {
     var timer: Timer?
     var streaming = false  // main thread only
 
-    func load(_ phrase: String, factory: @escaping (String) throws -> WakeDetecting,
+    func load(_ phrase: String, chimeHoldMS: Int = 0, factory: @escaping (String) throws -> WakeDetecting,
               completion: @escaping (String?) -> Void) {
         queue.async { [weak self] in
             guard let self else { return }
             do {
-                self.gate = WakeGate(try factory(phrase))
+                self.gate = WakeGate(try factory(phrase), chimeHoldMS: chimeHoldMS)
                 DispatchQueue.main.async { completion(nil) }
             } catch {
                 DispatchQueue.main.async { completion(error.localizedDescription) }
@@ -52,6 +52,14 @@ final class WakeRun {
     var stalled: Bool { lock.withLock { ProcessInfo.processInfo.systemUptime - lastPCM > 4 } }
 
     func reset() { queue.async { [weak self] in self?.gate?.reset() } }
+
+    /// Start a request turn on the gate, then call `opened` on main.
+    func listen(opened: @escaping () -> Void) {
+        queue.async { [weak self] in
+            self?.gate?.listen()
+            DispatchQueue.main.async(execute: opened)
+        }
+    }
     deinit { timer?.invalidate() }
 }
 
@@ -162,7 +170,9 @@ extension AppState {
         let run = WakeRun()
         wakeRun = run
         wakeStatus = .starting
-        run.load(wakePhrase, factory: wakeFactory) { [weak self, weak run] error in
+        // The wake chime rings ~0.45 s and the microphone hears it.
+        let chimeHold = earconsEnabled && !quietSessions ? 480 : 0
+        run.load(wakePhrase, chimeHoldMS: chimeHold, factory: wakeFactory) { [weak self, weak run] error in
             guard let self, let run, self.wakeRun === run else { return }
             guard self.canArmWake else { self.suspendWake(); return }
             if let error { self.wakeFailed(error); return }
@@ -317,6 +327,20 @@ extension AppState {
         case .timeout, .end:
             finishWake(fromGate: true)
         }
+    }
+
+    /// The brain heard only the wake phrase ("hop hop hop"): the user was
+    /// calling Hop and had not asked yet. Listen again, with the wake sound,
+    /// so the next thing they say is the request. False when the wake
+    /// phrase is not being listened for.
+    @discardableResult
+    func wakeListenAgain() -> Bool {
+        guard let run = wakeRun, wakeStatus == .armed, canArmWake else { return false }
+        run.listen { [weak self, weak run] in
+            guard let self, let run, self.wakeRun === run, self.wakeStatus == .armed else { return }
+            self.wakeEvent(.detected, run: run)
+        }
+        return true
     }
 
     private var wakeInterrupted: Bool {

@@ -713,7 +713,7 @@ private struct VoiceActivationSection: View {
                 case .starting:
                     Text("Starting on this Mac…")
                 case .paused:
-                    Text("Paused. Finish Live or push to talk, or reconnect. After Stop, use the talk shortcut to resume.")
+                    Text("Paused. Finish Live or push to talk, or reconnect. After Esc twice, use the talk shortcut to resume.")
                 case .armed:
                     Label("Listening locally for “\(state.wakePhrase)”", systemImage: "waveform")
                         .foregroundStyle(P.canopy)

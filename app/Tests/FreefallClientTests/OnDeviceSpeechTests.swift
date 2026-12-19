@@ -182,7 +182,8 @@ final class FakeRecognizer: OnDeviceRecognizer {
             let dataBytes = wav.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 40, as: UInt32.self).littleEndian }
             #expect(sampleRate == 24_000 && channels == 1)
             let ms = Double(dataBytes) / 2.0 / Double(sampleRate) * 1000.0
-            #expect(ms >= 50 && ms <= 120)
+            // The wake and send chimes ring out; the others stay short.
+            #expect(ms >= 50 && ms <= ([.wake, .submit].contains(cue) ? 600 : 120))
             let samples = wav.subdata(in: 44..<wav.count).withUnsafeBytes {
                 Array($0.bindMemory(to: Int16.self))
             }

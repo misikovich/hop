@@ -85,6 +85,13 @@ public final class CGEventPoster: EventPoster {
         return normalHit ?? anyHit ?? normalFallback ?? anyFallback
     }
 
+    /// System Settings > Trackpad/Mouse > Natural scrolling (on by default).
+    /// Read per scroll, so a change applies at once. Replaceable in tests.
+    public static var naturalScrolling: () -> Bool = {
+        let v = CFPreferencesCopyAppValue("com.apple.swipescrolldirection" as CFString, kCFPreferencesAnyApplication)
+        return (v as? Bool) ?? true
+    }
+
     func tag(_ ev: CGEvent, flags: UInt64) {
         ev.setIntegerValueField(.eventSourceUserData, value: Freefall.eventTag)
         ev.flags = CGEventFlags(rawValue: flags)
@@ -160,7 +167,11 @@ public final class CGEventPoster: EventPoster {
                 deliver(ev, target)
             }
         case .scroll:
-            guard let ev = CGEvent(scrollWheelEvent2Source: source, units: .line, wheelCount: 2, wheel1: Int32(e.dy), wheel2: Int32(e.dx), wheel3: 0) else {
+            // macOS applies "natural scrolling" to posted scroll events as well:
+            // undo it, so a planned scroll down still scrolls down.
+            let sign: Int32 = Self.naturalScrolling() ? -1 : 1
+            guard let ev = CGEvent(scrollWheelEvent2Source: source, units: .line, wheelCount: 2,
+                                   wheel1: sign * Int32(e.dy), wheel2: sign * Int32(e.dx), wheel3: 0) else {
                 throw PostError.createFailed("scroll")
             }
             ev.location = point
