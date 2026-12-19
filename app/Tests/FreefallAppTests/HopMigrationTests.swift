@@ -47,9 +47,32 @@ import Testing
         let store = try #require(UserDefaults(suiteName: suite))
         defer { store.removePersistentDomain(forName: suite); store.removePersistentDomain(forName: HopMigration.legacyBundleID + ".tests") }
         store.set("mine", forKey: "provider")
-        store.setPersistentDomain(["provider": "old", "wakeEnabled": true], forName: HopMigration.legacyBundleID + ".tests")
-        HopMigration.copyDefaults(into: store, from: HopMigration.legacyBundleID + ".tests")
+        store.setPersistentDomain(["provider": "old", "wakeEnabled": true, "onboarded": true, "onboardingStep": "practice"],
+                                  forName: HopMigration.legacyBundleID + ".tests")
+        #expect(HopMigration.copyDefaults(into: store, from: HopMigration.legacyBundleID + ".tests"), "the old app was onboarded")
         #expect(store.string(forKey: "provider") == "mine")
         #expect(store.bool(forKey: "wakeEnabled"))
+        #expect(store.object(forKey: "onboarded") == nil, "Hop's permissions start empty, so its onboarding is not skipped")
+        #expect(store.object(forKey: "onboardingStep") == nil)
+    }
+
+    /// Installs migrated by the first Hop build had "onboarded" copied: once,
+    /// with a permission missing, onboarding opens again on the permissions page.
+    @Test(arguments: [false, true]) func earlyHopInstallReturnsToPermissionsOnce(allGranted: Bool) throws {
+        let home = try tempHome()
+        defer { try? fm.removeItem(at: home) }
+        let suite = "ai.hop.migration-repair-tests-\(UUID().uuidString)"
+        let store = try #require(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        store.set(true, forKey: HopMigration.doneKey)
+        store.set(true, forKey: "onboarded")
+
+        HopMigration.run(home: home, defaults: store, allGranted: { allGranted })
+        #expect(store.bool(forKey: "onboarded") == allGranted)
+        #expect(store.string(forKey: "onboardingStep") == (allGranted ? nil : "permissions"))
+
+        store.set(true, forKey: "onboarded")
+        HopMigration.run(home: home, defaults: store, allGranted: { false })
+        #expect(store.bool(forKey: "onboarded"), "the repair runs once")
     }
 }

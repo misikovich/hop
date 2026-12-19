@@ -1,5 +1,6 @@
 import Foundation
 import FreefallClient
+import FreefallCore
 import Security
 
 /// The app was called Freefall (bundle id ai.freefall.app). On the first
@@ -16,14 +17,33 @@ enum HopMigration {
     static let legacyBundleID = "ai.freefall.app"
     static let legacyKeychainService = "ai.freefall.app"
     static let doneKey = "migratedFromFreefall"
+    static let permissionsKey = "hopPermissionsOnboarding"
+    /// Not copied: to macOS, Hop is a new app with no permissions yet, so a
+    /// finished Freefall onboarding must not skip Hop's permissions page.
+    static let notCopied: Set<String> = ["onboarded", "onboardingStep"]
 
     static func run(home: URL = FileManager.default.homeDirectoryForCurrentUser,
-                    defaults: UserDefaults = .standard) {
+                    defaults: UserDefaults = .standard,
+                    allGranted: () -> Bool = { PermissionsModel.allGranted }) {
         moveFolders(home: home)
-        guard !defaults.bool(forKey: doneKey) else { return }
-        copyDefaults(into: defaults)
-        copyKeychain()
-        defaults.set(true, forKey: doneKey)
+        if !defaults.bool(forKey: doneKey) {
+            if copyDefaults(into: defaults) { resumeAtPermissions(defaults) }
+            copyKeychain()
+            defaults.set(true, forKey: doneKey)
+            defaults.set(true, forKey: permissionsKey)
+        } else if !defaults.bool(forKey: permissionsKey) {
+            // The first Hop build copied "onboarded", so a missing permission
+            // launched straight into the app. Once: back to the permissions page.
+            defaults.set(true, forKey: permissionsKey)
+            if defaults.bool(forKey: "onboarded"), !allGranted() { resumeAtPermissions(defaults) }
+        }
+    }
+
+    /// Onboarding opens again on the permissions page (OnboardingFlow.resume:
+    /// consent already given, so it walks straight there).
+    static func resumeAtPermissions(_ defaults: UserDefaults) {
+        defaults.set(false, forKey: "onboarded")
+        defaults.set(OnboardingStep.permissions.key, forKey: "onboardingStep")
     }
 
     /// Old path -> new path, relative to the home folder.
@@ -52,11 +72,15 @@ enum HopMigration {
         }
     }
 
-    static func copyDefaults(into defaults: UserDefaults, from domain: String = legacyBundleID) {
-        guard let old = defaults.persistentDomain(forName: domain) else { return }
-        for (key, value) in old where defaults.object(forKey: key) == nil {
+    /// Copies the old settings that are not set here yet. True when the old
+    /// app had finished onboarding.
+    @discardableResult
+    static func copyDefaults(into defaults: UserDefaults, from domain: String = legacyBundleID) -> Bool {
+        guard let old = defaults.persistentDomain(forName: domain) else { return false }
+        for (key, value) in old where defaults.object(forKey: key) == nil && !notCopied.contains(key) {
             defaults.set(value, forKey: key)
         }
+        return old["onboarded"] as? Bool == true
     }
 
     static func copyKeychain() {

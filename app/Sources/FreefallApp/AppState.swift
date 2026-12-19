@@ -398,6 +398,10 @@ final class AppState: ObservableObject {
     @Published var liveProvider: String { didSet { defaults.set(liveProvider, forKey: "liveProvider") } }
     /// One line about the brain: who runs it, or what went wrong, in plain words.
     @Published var brainNote: String?
+    /// The System Settings page that fixes the problem shown (a missing permission).
+    @Published var problemSettingsPane: String?
+    /// Opens a System Settings privacy page; tests replace it.
+    var openSettingsPane: (String) -> Void = { PermissionsModel.open($0) }
     /// "Use my ChatGPT plan": is the user's Codex CLI there and signed in (category only).
     @Published var chatgptSignIn: ChatGPTPlan.SignIn = .unchecked
     /// Onboarding's "Signed in on this Mac": each agent CLI's own status check (category only).
@@ -1188,7 +1192,7 @@ final class AppState: ObservableObject {
         }
         // Name a missing permission now, instead of sending a request no frame can follow.
         if let problem = checkReadiness(for: .typed) {
-            notify(CompanionNotice(short: problem.short, full: problem.full), state: .error)
+            notifyPermission(problem)
             return  // the draft stays, so the request can be sent again once it is fixed
         }
         if let session, status == .connected, disclosureAccepted {
@@ -1623,7 +1627,7 @@ final class AppState: ObservableObject {
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
         // A denied microphone records silence: say so instead of showing Listening.
         if let problem = checkReadiness(for: .spoken) {
-            notify(CompanionNotice(short: problem.short, full: problem.full), state: .error)
+            notifyPermission(problem)
             return
         }
         suspendWake()
@@ -1680,12 +1684,34 @@ final class AppState: ObservableObject {
 
     /// What went wrong, in full, in the answer card ("What happened").
     func showProblem(_ text: String) {
+        problemSettingsPane = nil
         wakeAwaitingTranscript = false
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
         answer = t
         answerNote = nil
         answerIsProblem = true
+    }
+
+    /// A missing permission: say so, and make the companion's pill, the cloud
+    /// and the popover's card open the System Settings page that grants it.
+    func notifyPermission(_ problem: InputReadiness.Problem) {
+        notify(CompanionNotice(short: problem.short, full: problem.full), state: .error)
+        offerFix(for: problem)
+    }
+
+    /// After the problem is on screen: clicking it opens its settings page.
+    func offerFix(for problem: InputReadiness.Problem) {
+        guard let pane = problem.settingsPane else { return }
+        problemSettingsPane = pane
+        overlay.model.fixAction = { [weak self] in self?.openProblemSettings() }
+    }
+
+    /// Opens the page for the problem on screen (macOS lists the app there
+    /// only after it asked, so `PermissionsModel.open` asks first).
+    func openProblemSettings() {
+        guard let pane = problemSettingsPane else { return }
+        openSettingsPane(pane)
     }
 
     /// The companion says it in a few words (40 characters at most), the

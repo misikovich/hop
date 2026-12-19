@@ -204,6 +204,15 @@ struct OverlayRootView: View {
                             .allowsHitTesting(false)
                     }
                 }
+                if onThisScreen, let fix = model.fixAction, let r = model.fixRect {
+                    // The cloud itself opens the fix (a missing permission).
+                    Color.white.opacity(0.001)
+                        .frame(width: r.width, height: r.height)
+                        .contentShape(Rectangle())
+                        .position(center)
+                        .onTapGesture { fix() }
+                        .accessibilityLabel("Open System Settings")
+                }
                 if onThisScreen, let b = model.bubble {
                     let bubblePos = OverlayPlacement.bubbleCenter(
                         companion: center,
@@ -348,7 +357,8 @@ struct PillContent: View {
                             onApprove: { model.answerConfirm(true, source: $0) }, onCancel: { model.answerConfirm(false) })
                     .onHover { model.hoverConfirm($0) }
             } else if model.state != .idle && !model.labelText.isEmpty {
-                LabelPill(state: model.state, text: model.labelText, time: time, micLevel: model.micLevel, onStop: { model.onStop?() })
+                LabelPill(state: model.state, text: model.labelText, time: time, micLevel: model.micLevel, onStop: { model.onStop?() },
+                          onFix: model.fixAction)
             }
         }
         .animation(Theme.Motion.snappy, value: model.state)
@@ -455,12 +465,13 @@ public final class OverlayController {
         }()
         drawing.store.updateCompanion(anchor: anchor, pillBottomY: pillBottom)
         drawing.step(pointer: pointer, now: model.pose.time)
-        // Clicks pass through except over a pill.
-        let pill = model.pillRect?.insetBy(dx: -2, dy: -2)
-        // The pill takes clicks once the pointer reaches it, so drive mode
-        // treats it as a window on top even while the panel lets clicks through.
-        OwnWindows.setTakingClicks(pill.map { [$0] } ?? [])
-        let overPill = pill?.contains(pointer) ?? false
+        // Clicks pass through except over a pill, and over the cloud while it
+        // offers a fix (a missing permission opens System Settings).
+        let takers = [model.pillRect?.insetBy(dx: -2, dy: -2), model.fixRect].compactMap { $0 }
+        // These take clicks once the pointer reaches them, so drive mode
+        // treats them as windows on top even while the panel lets clicks through.
+        OwnWindows.setTakingClicks(takers)
+        let overPill = takers.contains { $0.contains(pointer) }
         for p in panels where p.ignoresMouseEvents == overPill {
             p.ignoresMouseEvents = !overPill
         }

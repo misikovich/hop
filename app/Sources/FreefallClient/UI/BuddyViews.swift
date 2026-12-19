@@ -172,13 +172,17 @@ public struct LabelPill: View {
     public var time: Double = 0
     public var micLevel: Double
     public var onStop: () -> Void
+    /// A missing permission: clicking the label opens its System Settings page.
+    public var onFix: (() -> Void)?
 
-    public init(state: BuddyState, text: String, time: Double = 0, micLevel: Double = 0, onStop: @escaping () -> Void) {
+    public init(state: BuddyState, text: String, time: Double = 0, micLevel: Double = 0,
+                onStop: @escaping () -> Void, onFix: (() -> Void)? = nil) {
         self.state = state
         self.text = text
         self.time = time
         self.micLevel = micLevel
         self.onStop = onStop
+        self.onFix = onFix
     }
 
     public var body: some View {
@@ -206,7 +210,21 @@ public struct LabelPill: View {
                 }
             }
             .animation(Theme.Motion.snappy, value: state)
-            labelText
+            if let onFix {
+                Button(action: onFix) {
+                    HStack(spacing: 4) {
+                        labelText
+                        Image(systemName: "arrow.up.forward.app").font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Theme.Palette.ink2)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Open System Settings")
+                .accessibilityLabel("\(text). Open System Settings")
+            } else {
+                labelText
+            }
             Button(action: onStop) {
                 ZStack {
                     Circle().fill(Theme.Palette.ink.opacity(0.10))

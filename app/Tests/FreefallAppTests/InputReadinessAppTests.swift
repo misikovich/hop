@@ -160,3 +160,40 @@ func stopAndEditRejectsStaleOrUntrustedRequestsAndKeepsDrafts(_ reason: String) 
     #expect(state.draft == draft && state.pendingText.isEmpty)
     #expect(state.session?.stopped == false)
 }
+
+/// Clicking a missing-permission notice (the pill, the cloud or the card's
+/// button) opens the System Settings page that grants it, for every permission.
+@MainActor @Test(arguments: [
+    (InputReadiness.Permissions(screenRecording: false, accessibility: true, microphone: .allowed), "Privacy_ScreenCapture"),
+    (InputReadiness.Permissions(screenRecording: true, accessibility: false, microphone: .allowed), "Privacy_Accessibility"),
+])
+func clickingAPermissionNoticeOpensItsSettingsPage(_ p: InputReadiness.Permissions, pane: String) throws {
+    let (s, _) = readinessState(p)
+    var opened: [String] = []
+    s.openSettingsPane = { opened.append($0) }
+    s.ask("scroll down")
+    #expect(s.problemSettingsPane == pane)
+    let fix = try #require(s.overlay.model.fixAction, "the pill and the cloud offer the fix")
+    fix()
+    s.openProblemSettings()  // the popover card's Open System Settings button
+    #expect(opened == [pane, pane])
+}
+
+@MainActor @Test func aDeniedMicrophoneOpensTheMicrophonePage() {
+    let (s, _) = readinessState(.init(screenRecording: true, accessibility: true, microphone: .denied))
+    var opened: [String] = []
+    s.openSettingsPane = { opened.append($0) }
+    s.startListening()
+    s.overlay.model.fixAction?()
+    #expect(opened == ["Privacy_Microphone"])
+}
+
+/// The next message replaces the notice, and with it the fix.
+@MainActor @Test func aLaterMessageDropsTheFix() {
+    let (s, _) = readinessState(.init(screenRecording: false, accessibility: true, microphone: .allowed))
+    s.ask("scroll down")
+    #expect(s.overlay.model.fixAction != nil)
+    s.overlay.model.set(state: .idle)
+    s.showProblem("Something else went wrong.")
+    #expect(s.overlay.model.fixAction == nil && s.problemSettingsPane == nil)
+}

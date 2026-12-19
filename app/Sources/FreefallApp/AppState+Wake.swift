@@ -302,6 +302,7 @@ extension AppState {
                         finishWake(cancel: true)
                         overlay.model.showError(problem.short)
                         showProblem(problem.full)
+                        offerFix(for: problem)
                         return
                     }
                 }

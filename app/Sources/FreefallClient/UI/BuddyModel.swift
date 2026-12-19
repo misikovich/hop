@@ -138,6 +138,15 @@ public final class BuddyModel: ObservableObject {
 
     @Published public var state: BuddyState = .idle
     @Published public var labelText: String = ""
+    /// Set with an error that has a fix (a missing permission): clicking the
+    /// label pill or the cloud runs it. Any new state or label clears it.
+    @Published public var fixAction: (() -> Void)?
+    /// Where the cloud takes a click while `fixAction` is set (global coordinates).
+    public var fixRect: CGRect? {
+        guard fixAction != nil, visible else { return nil }
+        let c = pose.companionCenter
+        return CGRect(x: c.x - 34, y: c.y - 26, width: 68, height: 52)
+    }
     @Published public private(set) var pose = Pose()
     @Published public var bubble: Bubble?
     @Published public var confirm: Confirm?
@@ -224,6 +233,7 @@ public final class BuddyModel: ObservableObject {
         let t = clock()
         state = s
         labelText = text ?? s.word
+        fixAction = nil
         if changed {
             lastStateChange = t
             if oldState != .idle && s != .idle {

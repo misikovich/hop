@@ -392,6 +392,10 @@ struct PopoverView: View {
                 .buttonStyle(LinkButton(color: P.canopy))
             }
             HStack(spacing: 8) {
+                if state.answerIsProblem, state.problemSettingsPane != nil {
+                    Button("Open System Settings") { state.openProblemSettings() }.buttonStyle(PrimaryButton())
+                        .help("Opens the privacy page where you turn this permission on for Hop.")
+                }
                 Button("Copy") { state.copyAnswer() }.buttonStyle(SecondaryButton())
                 if !state.answerIsProblem {  // an error is for reading, never for typing into an app
                     Button("Insert") { state.insertAnswer() }.buttonStyle(SecondaryButton())

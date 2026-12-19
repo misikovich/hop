@@ -60,6 +60,17 @@ public enum InputReadiness {
         public let short: String
         /// What is missing and how to fix it.
         public let full: String
+
+        /// The System Settings privacy page that fixes it (`PermissionsModel.open`),
+        /// nil when no switch there helps (a restricted microphone).
+        public var settingsPane: String? {
+            switch id {
+            case "screen-recording": return "Privacy_ScreenCapture"
+            case "accessibility": return "Privacy_Accessibility"
+            case "microphone": return short.hasPrefix("Allow") ? "Privacy_Microphone" : nil
+            default: return nil
+            }
+        }
     }
 
     static let settings = "System Settings > Privacy & Security"
