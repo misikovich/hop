@@ -37,7 +37,7 @@ import Testing
     }
 
     // SwiftUI reports the measured activity height on a later layout pass.
-    func settle(overflow: Bool) async throws -> CGSize {
+    func settle(_ host: NSHostingController<PopoverView>, _ limit: CGFloat, overflow: Bool) async throws -> CGSize {
         for _ in 0..<200 {
             host.view.layoutSubtreeIfNeeded()
             let size = host.sizeThatFits(in: CGSize(width: 360, height: limit))
@@ -53,17 +53,27 @@ import Testing
         return host.sizeThatFits(in: CGSize(width: 360, height: limit))
     }
 
-    let idle = try await settle(overflow: false)
+    let idle = try await settle(host, limit, overflow: false)
     #expect(idle.width == 360 && idle.height < limit)
     var task = TaskRecord(id: "1", title: "Test", state: "active", started: Date(), mode: "background")
     task.steps = (1...60).map { Step(id: String($0), line: "test", text: "Step \($0)", status: .done) }
     state.tasks = [task]
-    let tall = try await settle(overflow: true)
-    #expect(tall.height == limit, "never taller than the screen allows")
-    let scroll = try #require(scrollView(in: host.view))
+    // Only the latest steps show: a long run no longer grows the box to the
+    // screen's height, where it turned into a separate window mid-task.
+    let busy = try await settle(host, limit, overflow: false)
+    #expect(busy.height > idle.height && busy.height < limit)
+
+    // A screen too short even for that: the box stops at the limit and scrolls.
+    let short = busy.height - 60
+    let small = PopoverView(state: state, maximumHeight: short).makeController()
+    let smallWindow = NSWindow(contentViewController: small)
+    defer { smallWindow.orderOut(nil) }
+    let tall = try await settle(small, short, overflow: true)
+    #expect(tall.height == short, "never taller than the screen allows")
+    let scroll = try #require(scrollView(in: small.view))
     let document = try #require(scroll.documentView)
     document.scrollToVisible(CGRect(x: 0, y: document.frame.maxY - 1, width: 1, height: 1))
     #expect(scroll.documentVisibleRect.maxY >= document.frame.maxY - 1, "the last step is reachable")
     state.tasks = []
-    #expect(try await settle(overflow: false) == idle)
+    #expect(try await settle(host, limit, overflow: false) == idle)
 }

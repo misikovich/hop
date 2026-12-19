@@ -225,13 +225,7 @@ public final class ClientSession {
             let bound = self.capturer?.bound
             guard !self.config.isPrivate || bound != nil,
                   let bundle = AXSearch.app(target: target, bound: bound)?.bundleURL?.standardizedFileURL else { return nil }
-            // Only an app registered for both web schemes, never an arbitrary URL handler.
-            for scheme in ["https", "http"] {
-                guard let sample = URL(string: "\(scheme)://example.com"),
-                      NSWorkspace.shared.urlsForApplications(toOpen: sample).contains(where: { $0.standardizedFileURL == bundle })
-                else { return nil }
-            }
-            return bundle
+            return Executor.registeredBrowser(bundle) ? bundle : nil
         }
         executor.targetBrowser = browser
         // Private Drive types only while the app capture is bound to is in front.
@@ -1116,6 +1110,7 @@ public final class ClientSession {
         case EventType.taskUpdated:
             if let t = try? env.payload(TaskUpdated.self) {
                 if t.state == "done", overlay?.model.state != .error { overlay?.model.set(state: .done) }
+                work.async { [weak self] in self?.executor.clearBrowserChoice() }
                 events.task(t)
             }
         case EventType.axQuery:

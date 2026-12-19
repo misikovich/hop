@@ -36,7 +36,16 @@ def reasoning_mandatory(exc: ProviderError) -> bool:
 class OpenRouterProvider(OpenAICompatibleProvider):
     vendor = "openrouter"
     # Set after OpenRouter said reasoning cannot be disabled for this model.
-    reasoning_required = False
+    _mandatory_reported = False
+    # Config.openrouter_provider: the only endpoints allowed, in order.
+    routing: tuple[str, ...] = ()
+    prefer_latency = False
+
+    @property
+    def reasoning_required(self) -> bool:
+        # Nano can silently spend the whole turn reasoning instead of rejecting
+        # enabled=false. Reserve room for its answer from the first request.
+        return self._mandatory_reported or self.model.partition(":")[0] == "mistralai/mistral-5-nano"
 
     def headers(self) -> dict[str, str]:
         if not self._key:
@@ -54,6 +63,10 @@ class OpenRouterProvider(OpenAICompatibleProvider):
             # Keep latency low: no reasoning tokens unless the model requires them.
             p["reasoning"] = {"enabled": False}
         p["usage"] = {"include": True}
+        if self.routing:
+            p["provider"] = {"order": list(self.routing), "allow_fallbacks": False}
+        elif self.prefer_latency:
+            p["provider"] = {"sort": "latency"}
         if any(tag in self.model.lower() for tag in _CACHE_BREAKPOINT_MODELS):
             # Anthropic-style cache breakpoint at the end of the static system
             # prompt: later turns of a session read the same prefix from cache.
@@ -79,7 +92,7 @@ class OpenRouterProvider(OpenAICompatibleProvider):
             # An HTTP 400 comes before any text, so nothing was yielded yet.
             if self.reasoning_required or not reasoning_mandatory(exc):
                 raise
-        self.reasoning_required = True
+        self._mandatory_reported = True
         async for text in super().stream(messages, images=images, tools=tools, max_tokens=max_tokens):
             yield text
 
@@ -94,4 +107,7 @@ async def list_models(base_url: str = "https://openrouter.ai/api/v1") -> list[di
 
 
 def create(model: str, config) -> OpenRouterProvider:
-    return OpenRouterProvider(model, config.api_key("openrouter"), config.base_url("openrouter"))
+    p = OpenRouterProvider(model, config.api_key("openrouter"), config.base_url("openrouter"))
+    p.prefer_latency = config.openrouter_prefer_latency
+    p.routing = tuple(config.openrouter_model_routes.get(model, config.openrouter_provider))
+    return p

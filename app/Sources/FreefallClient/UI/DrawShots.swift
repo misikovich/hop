@@ -87,6 +87,8 @@ public enum DrawShots {
         let bounds = CGRect(origin: .zero, size: size)
         var pose = BuddyModel.Pose()
         pose.time = s.time
+        pose.pointing = true
+        pose.cloud = CloudMotion(age: s.time + 1, pointer: .zero, reduce: Theme.Motion.reduce)
         if let f = s.flight {
             let fl = Flight.plan(from: f.from, to: f.to, at: 0)
             pose.apply(fl, at: f.progress * fl.duration)

@@ -255,6 +255,8 @@ public final class Executor {
     public func execute(_ cmd: Command, mapping: Mapping?) -> ExecOutcome {
         injected.begin()
         defer { injected.end() }
+        let browser = nextBrowser
+        clearBrowserChoice()
         let selection = selectedAll
         selectedAll = nil
         // Guide never acts: refused before planning, so nothing is posted or held.
@@ -276,7 +278,7 @@ public final class Executor {
         if cmd.element != nil {  // only executeElement acts on table ids
             return ExecOutcome(ok: false, error: "bad_command: element commands need an element table", via: "none")
         }
-        if case .open(let name) = cmd { return open(name) }
+        if case .open(let name) = cmd { return open(name, browserChoice: browser) }
         // The picture travels with the wire command; the session calls copyPicture.
         if case .copyRegion = cmd { return copyPicture(nil) }
         var planHeld = held
@@ -761,7 +763,22 @@ public final class Executor {
     /// Background opens without bringing anything forward; drive brings it
     /// forward. A session with a target app opens only that app. Drive
     /// reports only the opened app's display name for verification.
-    func open(_ name: String) -> ExecOutcome {
+    // A browser explicitly opened immediately before a web URL wins over
+    // the system default. Never pass URLs to an arbitrary launched app.
+    static func registeredBrowser(_ bundle: URL) -> Bool {
+        ["https", "http"].allSatisfy { scheme in
+            guard let sample = URL(string: "\(scheme)://example.com") else { return false }
+            return NSWorkspace.shared.urlsForApplications(toOpen: sample).contains {
+                $0.standardizedFileURL == bundle.standardizedFileURL
+            }
+        }
+    }
+
+    var isBrowser: (URL) -> Bool = Executor.registeredBrowser
+    private var nextBrowser: URL?
+    func clearBrowserChoice() { nextBrowser = nil }
+
+    func open(_ name: String, browserChoice: URL? = nil) -> ExecOutcome {
         func fail(_ why: String) -> ExecOutcome { ExecOutcome(ok: false, error: why, via: "none") }
         // execute() refuses this first in Guide; kept here too so no path opens an app.
         if mode == .guide { return fail(Self.guideRefusal) }
@@ -774,6 +791,8 @@ public final class Executor {
                         return fail("off_target_app")
                     }
                     browser = app
+                } else if url.scheme?.lowercased() != "mailto", let browserChoice, isBrowser(browserChoice) {
+                    browser = browserChoice
                 }
                 target = .link(url: url, browser: browser)
             } else {
@@ -801,6 +820,9 @@ public final class Executor {
         }
         let t = clock.now()
         if let err = performOpen(target, mode == .drive) { return fail(err) }
+        if case .app(let path) = target, targetApp == nil {
+            nextBrowser = URL(fileURLWithPath: path)
+        }
         // Background opens without bringing the app forward, so nothing says
         // where the next keys go: a `press cmd+l` straight after `open
         // "Safari"` came back as no_target_app, or went to the app used before.
@@ -824,7 +846,12 @@ public final class Executor {
             case .link(let url, let browser):
                 // A following key must not go to the app used before the link.
                 lastPID = (browser ?? defaultHandler(url)).flatMap { runningPID($0.path) }
-            case .folder: break
+            case .folder:
+                // Finder owns the newly opened folder. Never send the next
+                // shortcut to the previous background application.
+                let finder = "/System/Library/CoreServices/Finder.app"
+                lastPID = runningPID(finder)
+                if lastPID == nil { launchingPath = finder }
             }
         }
         var observed = ["open": kind]
@@ -1030,6 +1057,7 @@ public final class Executor {
     /// (for `computer.input.nack.released`).
     @discardableResult
     public func releaseAll() -> [String] {
+        clearBrowserChoice()
         selectedAll = nil
         let names = held.names
         guard !names.isEmpty else { return [] }

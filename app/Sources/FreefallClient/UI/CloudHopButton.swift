@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// The command box owns the cloud while open. A reference to its unanimated
+/// The command box hosts Hop between requests. A reference to its unanimated
 /// frame lets it look outside the window, too, without installing event taps.
 private struct CloudAnchor: NSViewRepresentable {
     let model: BuddyModel
@@ -40,7 +40,14 @@ public struct CloudHopButton: View {
                     let now = context.date
                     let motion = CloudMotion(age: now.timeIntervalSince(appeared), pointer: pointer,
                                              hop: hop.map { now.timeIntervalSince($0) }, reduce: reduce)
-                    CloudBuddy(size: 48, motion: motion, voice: model.state == .listening ? model.micLevel : 0)
+                    if model.pose.atCamera {
+                        Image(systemName: model.state == .listening ? "waveform" : "sparkles")
+                            .font(.system(size: 22, weight: .medium))
+                            .foregroundStyle(Theme.Palette.cloudAccent)
+                            .frame(width: 48, height: 48)
+                    } else {
+                        CloudBuddy(size: 48, motion: motion, voice: model.state == .listening ? model.micLevel : 0)
+                    }
                 }
                 .background(CloudAnchor(model: model).opacity(0).allowsHitTesting(false))
                 HStack(spacing: 4) {

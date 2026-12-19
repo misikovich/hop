@@ -109,6 +109,36 @@ final class MemoryDefaults: UserDefaults {
         }
     }
 
+    @Test func neverSavedKeepsTheNewDefaultAtTheNextLaunch() {
+        withSuite { d in
+            _ = CompanionSettings.load(from: d, symbolicHotKeys: nil, keyboardSources: 2)
+            let next = CompanionSettings.load(from: d, symbolicHotKeys: nil, keyboardSources: 2)
+            #expect(next.settings.talk == SystemShortcuts.fallbackTalk)
+            next.settings.save(to: d)  // e.g. a microphone was picked
+            #expect(CompanionSettings.load(from: d).talk == SystemShortcuts.fallbackTalk)
+        }
+    }
+
+    @Test func aControlSpaceSavedAfterTheOldUnsavedMoveIsRepairedOnce() {
+        withSuite { d in
+            // What older builds left: the flag set, ⌃Space saved by a later save.
+            var old = CompanionSettings()
+            old.talk = controlSpace
+            old.save(to: d)
+            d.set(true, forKey: CompanionSettings.talkMovedKey)
+
+            let repaired = CompanionSettings.load(from: d, symbolicHotKeys: nil, keyboardSources: 5)
+            #expect(repaired.moved)
+            #expect(CompanionSettings.load(from: d).talk == SystemShortcuts.fallbackTalk)
+
+            // ⌃Space chosen on purpose afterwards is kept.
+            old.save(to: d)
+            let kept = CompanionSettings.load(from: d, symbolicHotKeys: nil, keyboardSources: 5)
+            #expect(kept.settings.talk == controlSpace)
+            #expect(!kept.moved)
+        }
+    }
+
     @Test func aSavedOtherShortcutIsLeftAlone() {
         withSuite { d in
             var mine = CompanionSettings()

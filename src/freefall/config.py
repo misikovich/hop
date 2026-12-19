@@ -83,6 +83,8 @@ CONFIG_PATHS = [
 CWD_CONFIG_UNTRUSTED = frozenset(
     {
         "base_urls",
+        "openrouter_model_routes",
+        "openrouter_prefer_latency",
         "keys",
         "key_envs",
         "decider",
@@ -328,6 +330,16 @@ class Config:
     # "none" to turn thinking off on a server that thinks by default. "" =
     # not sent. OpenRouter, DeepSeek and Vercel never send it.
     reasoning_effort: str = ""
+    # OpenRouter endpoints that may serve a request, tried in this order, e.g.
+    # ["mistral/eu"]. Only these: a request the listed endpoints cannot serve
+    # fails instead of quietly going to another region. Regional endpoints
+    # such as mistral/eu are listed on OpenRouter's EU host only, so set
+    # base_urls.openrouter = "https://eu.openrouter.ai/api/v1" with them.
+    # [] = OpenRouter's own routing.
+    openrouter_provider: list[str] = field(default_factory=list)
+    openrouter_prefer_latency: bool = False
+    # Exact model overrides. An explicit empty list uses OpenRouter's account routing.
+    openrouter_model_routes: dict[str, list[str]] = field(default_factory=dict)
 
     # storage
     runs_dir: str = "runs"
@@ -475,6 +487,11 @@ def _apply(cfg: Config, data: dict[str, Any]) -> set[str]:
                     cfg.set_key_env(vendor, env_name)
             else:
                 cfg.base_urls.update(value)
+        elif key == "openrouter_model_routes":
+            if not isinstance(value, dict):
+                raise ValueError("openrouter_model_routes must be a table")
+            for model, route in value.items():
+                cfg.openrouter_model_routes[model] = _checked(key, [], route)
         elif key == "ollama":
             cfg.ollama.update(_checked_ollama(value))
         elif key in names:

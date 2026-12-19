@@ -30,9 +30,6 @@ struct PopoverView: View {
             if let note = state.brainNote, state.status != .connected {
                 brainProblem(note).padding(.horizontal, 14).padding(.bottom, 10)
             }
-            if state.status == .connected {
-                sending.padding(.horizontal, 14).padding(.bottom, 10)
-            }
             if let offer = state.modelOffer {
                 modelOffer(offer).padding(.horizontal, 14).padding(.bottom, 10)
             }
@@ -40,17 +37,7 @@ struct PopoverView: View {
                 routineOffer(offer).padding(.horizontal, 14).padding(.bottom, 10)
             }
             askField.padding(.horizontal, 14)
-            if state.wakeStatus == .armed || state.wakeStatus == .listening {
-                HStack(spacing: 6) {
-                    Image(systemName: "waveform").foregroundStyle(P.canopy)
-                    Text(state.wakeStatus == .armed ? "Listening locally for “\(state.wakePhrase)”" : "Listening for your request…")
-                        .font(T.caption).foregroundStyle(P.ink2).lineLimit(1)
-                    Spacer(minLength: 4)
-                    Button("Turn off") { state.setWake(false) }.buttonStyle(LinkButton())
-                        .accessibilityLabel("Turn off voice activation")
-                }
-                .padding(.horizontal, 14).padding(.top, 6)
-            } else {
+            if !state.wakeEnabled {
                 talkHint.padding(.horizontal, 14).padding(.top, 6)
             }
             if let note = state.talkMovedNote ?? state.shortcutNote {
@@ -185,45 +172,24 @@ struct PopoverView: View {
         .onAppear { if state.chatgptSignIn == .unchecked { state.checkChatGPTPlan() } }
     }
 
-    /// What streams, and to whom, while connected.
-    var sending: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "display").font(.system(size: 11)).foregroundStyle(P.ink2)
-            Text(state.sendingText).font(T.callout).foregroundStyle(P.ink2).lineLimit(2)
-            Spacer(minLength: 0)
-        }
-        .accessibilityElement(children: .combine)
-    }
-
     var header: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 5) {
-                DropMark(size: 16)
-                Text("Freefall").font(T.headline).foregroundStyle(P.ink)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+        ZStack(alignment: .topTrailing) {
             if state.showBuddy {
                 CloudHopButton(model: state.overlay.model)
+                    .frame(maxWidth: .infinity)
             }
-            HStack(spacing: 8) {
-                HStack(spacing: 5) {
-                    Circle().fill(statusText.1).frame(width: 6, height: 6)
-                    Text(statusText.0).font(T.caption).foregroundStyle(P.ink2)
-                }
-                .accessibilityElement(children: .combine)
-                Button(action: openSettings) {
-                    Image(systemName: "gearshape").font(.system(size: 13)).foregroundStyle(P.ink2).frame(width: 24, height: 24)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Settings")
+            HStack(spacing: 5) {
+                Circle().fill(statusText.1).frame(width: 6, height: 6)
+                Text(statusText.0).font(T.caption).foregroundStyle(P.ink2)
             }
+            .accessibilityElement(children: .combine)
             .frame(maxWidth: .infinity, alignment: .trailing)
         }
     }
 
     var askField: some View {
         HStack(spacing: 8) {
-            Button { state.listening ? state.stopListening() : state.startListening() } label: {
+            Button { state.listening ? state.stopListening() : state.startListening(handsFree: true) } label: {
                 ZStack {
                     RoundedRectangle(cornerRadius: Theme.Radius.segment)
                         .fill(P.cloudAccent.opacity(state.listening ? 1 : 0.12))
@@ -234,9 +200,10 @@ struct PopoverView: View {
                 .frame(width: 28, height: 28)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(state.listening ? "Stop listening" : "Talk")
-            .help("Talk: hold \(state.companion.talk.display)")
-            TextField("Ask Freefall to do something", text: $state.draft)
+            .accessibilityLabel(state.listening ? "Send now" : "Talk")
+            .help(state.listening ? "Send now"
+                  : "Click, speak, and pause: it sends by itself. Or hold \(state.companion.talk.display) from any app.")
+            TextField(askPlaceholder, text: $state.draft)
                 .textFieldStyle(.plain)
                 .font(T.body)
                 .foregroundStyle(P.ink)
@@ -248,6 +215,14 @@ struct PopoverView: View {
         .frame(height: 40)
         .background(RoundedRectangle(cornerRadius: Theme.Radius.field).fill(P.surfaceSunken))
         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.field).stroke(askFocused ? P.canopy.opacity(0.6) : P.hairline, lineWidth: askFocused ? 1.5 : 0.5))
+    }
+
+    /// While the microphone is open, the field says how the turn ends.
+    var askPlaceholder: String {
+        guard state.listening else { return "Ask Freefall to do something" }
+        if state.handsFreeTalk { return "Listening… pause and it sends" }
+        if state.wakeStatus == .listening { return "Listening…" }
+        return "Listening… release \(state.companion.talk.display) to send"
     }
 
     /// The talk shortcut, in words, right under the field (users asked for a
@@ -308,9 +283,50 @@ struct PopoverView: View {
         }
     }
 
+    private var wakeDetail: String {
+        switch state.wakeStatus {
+        case .off: return state.wakeEnabled ? "Connecting…" : "Say “\(state.wakePhrase)” to bring up Hop"
+        case .starting: return "Starting on this Mac…"
+        case .armed: return state.wakePhrase
+        case .listening: return "Listening for your request…"
+        case .failed(let message): return message
+        case .paused:
+            if state.live || state.listening { return "Off while you talk" }
+            if state.session?.stopped == true { return "Stopped. Use the mic button to resume." }
+            return "Paused until Freefall reconnects"
+        }
+    }
+
+    private var wakeToggle: some View {
+        HStack(spacing: 8) {
+            Image(systemName: state.wakeEnabled ? "waveform" : "mic.slash")
+                .foregroundStyle(P.cloudAccent)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Voice activation").font(T.label).foregroundStyle(P.ink)
+                Text(wakeDetail).font(T.caption).foregroundStyle(P.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 4)
+            if case .failed = state.wakeStatus {
+                Button("Retry") { state.setWake(true) }.buttonStyle(LinkButton())
+            } else if state.wakeEnabled && state.status != .connected && state.status != .connecting {
+                Button("Connect") { state.connect() }.buttonStyle(LinkButton())
+            }
+            Toggle("", isOn: Binding(get: { state.wakeEnabled }, set: state.setWake))
+                .toggleStyle(.switch).controlSize(.small).labelsHidden()
+                .accessibilityLabel("Voice activation")
+                .accessibilityValue(wakeDetail)
+        }
+    }
+
     var mode: some View {
         VStack(alignment: .leading, spacing: 7) {
-            liveToggle.padding(.bottom, 3)
+            if WakeModel.directory != nil {
+                wakeToggle.padding(.bottom, 3)
+            }
+            if state.live || !(state.voiceKeptLocal || state.voiceStaysLocal) {
+                liveToggle.padding(.bottom, 3)
+            }
             ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent)
             Text(BrainLaunch.provider(named: state.provider).scripted && state.mode != .guide
                  ? "The Demo model always runs as a dry run (or Guide): it plans and clicks nothing."
@@ -375,12 +391,20 @@ struct PopoverView: View {
                         .accessibilityLabel("Stop task")
                     }
                     .padding(.bottom, 8)
+                    // The latest few steps only: a long run must not grow the
+                    // box past the screen (it then turns into a window) or
+                    // push Recent away. History keeps every step.
+                    let shown = t.steps.suffix(Self.stepsShown)
+                    if t.steps.count > shown.count {
+                        Text("\(t.steps.count - shown.count) earlier steps")
+                            .font(T.caption).foregroundStyle(P.ink3).padding(.leading, 24).frame(height: 18)
+                    }
                     ZStack(alignment: .topLeading) {
                         Rectangle().fill(P.hairlineStrong).frame(width: 1).padding(.leading, 7.5).padding(.vertical, 8)
                         VStack(alignment: .leading, spacing: 0) {
-                            ForEach(t.steps) { s in
+                            ForEach(shown) { s in
                                 stepRow(s, time: ctx.date.timeIntervalSinceReferenceDate)
-                                    .transition(.move(edge: .top).combined(with: .opacity))
+                                    .transition(.opacity)
                             }
                         }
                     }
@@ -398,10 +422,10 @@ struct PopoverView: View {
             Text(s.text).font(s.status == .active || s.status == .waiting ? T.headline : T.body)
                 .foregroundStyle(s.status == .todo ? P.ink3 : P.ink).lineLimit(1)
             Spacer()
+            // No per-step time here: steps planned in one model turn share its
+            // wait, so each showed the same seconds again. History has them.
             if s.status == .waiting {
                 Text("in \(state.countdown) s").font(T.mono).foregroundStyle(P.hold)
-            } else if s.totalMs > 0 {
-                Text(String(format: "%.1f s", s.totalMs / 1000)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink3)
             }
         }
         .frame(height: 24)
@@ -424,6 +448,7 @@ struct PopoverView: View {
                     Text(ago(t.started)).font(T.caption).foregroundStyle(P.ink3).frame(width: 34, alignment: .trailing)
                 }
                 .frame(height: 26)
+                .help(t.landed ? t.title : (t.notes.last ?? "Stopped before it finished."))
                 .accessibilityElement(children: .combine)
             }
         }
@@ -438,11 +463,14 @@ struct PopoverView: View {
         }
     }
 
+    static let stepsShown = 4
+
     func elapsed(_ s: Double) -> String { String(format: "%d:%02d", Int(s) / 60, Int(s) % 60) }
 
     func ago(_ d: Date) -> String {
         let s = Date().timeIntervalSince(d)
-        if s < 3600 { return "\(max(1, Int(s / 60))) m" }
+        if s < 60 { return "now" }
+        if s < 3600 { return "\(Int(s / 60)) m" }
         if s < 86400 { return "\(Int(s / 3600)) h" }
         let f = DateFormatter()
         f.dateFormat = "EEE"

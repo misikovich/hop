@@ -12,6 +12,15 @@ protocol WakeDetecting: AnyObject {
 }
 
 enum WakeModel {
+    static let defaultPhrase = "Hop"
+
+    // The spotter timestamps phones in 40 ms steps. A short "Hop" can
+    // span six steps depending on where it lands in the audio stream.
+    // Put the cutoff between steps to tolerate Float timestamp rounding.
+    static func acceptsMatch(keyword: String, phoneSpan: Float) -> Bool {
+        keyword != "rounded" || phoneSpan <= 0.26
+    }
+
     static var directory: URL? {
         #if FREEFALL_WAKE
         Bundle.main.url(forResource: "Wake", withExtension: nil)
@@ -65,7 +74,10 @@ final class SherpaWakeDetector: WakeDetecting {
     private var samples = 0
 
     init(directory: URL, phrase: String) throws {
-        let words = try WakeModel.tokens(phrase, lexicon: directory.appendingPathComponent("en.phone"))
+        var words = try WakeModel.tokens(phrase, lexicon: directory.appendingPathComponent("en.phone"))
+        // A short, rounded "Hop" can decode with OW instead of AA. Only
+        // allow that alternate vowel in a brief standalone wake word.
+        if phrase.lowercased() == "hop" { words += "\nHH OW1 P @rounded" }
         let suffix = "-epoch-13-avg-2-chunk-8-left-64"
         var config = SherpaOnnxKeywordSpotterConfig()
         config.feat_config.sample_rate = 16000
@@ -125,7 +137,12 @@ final class SherpaWakeDetector: WakeDetecting {
             defer { SherpaOnnxDestroyKeywordResult(r) }
             guard r.pointee.count > 0, let keyword = r.pointee.keyword, keyword.pointee != 0,
                   let times = r.pointee.timestamps else { continue }
-            let last = r.pointee.start_time + times[Int(r.pointee.count) - 1]
+            let finalPhone = times[Int(r.pointee.count) - 1]
+            if !WakeModel.acceptsMatch(keyword: String(cString: keyword), phoneSpan: finalPhone - times[0]) {
+                reset()
+                return nil
+            }
+            let last = r.pointee.start_time + finalPhone
             return max(0, Double(samples) / 24000 - Double(last))
         }
         return nil

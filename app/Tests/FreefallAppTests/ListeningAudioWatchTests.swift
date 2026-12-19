@@ -494,3 +494,20 @@ func wakeCannotAnswerOrDismissAConfirmation(alreadyStreaming: Bool) async throws
     #expect(session.connection.sentFrames == 4)
     #expect(state.wakeStatus == .armed)
 }
+
+@MainActor @Test func wakeShowsHopButDoesNotForwardAudioWithoutScreenPermission() async throws {
+    let mic = FakeMic(), state = try wakeTestState(mic)
+    let connection = try #require(state.session?.connection)
+    state.readPermissions = { .init(screenRecording: false, accessibility: true, microphone: .allowed) }
+    state.setWake(true)
+    defer { state.setWake(false) }
+    try await waitForWake(state, .armed)
+    let speech = Data(repeating: 13, count: 1920)
+    mic.emit(speech)
+    try await waitForWake(state, .listening)
+    #expect(state.overlay.model.state == .listening)
+    for _ in 0..<4 { mic.emit(speech) }
+    try await waitForWake(state, .armed)
+    #expect(connection.sentFrames == 0 && connection.sentEvents == 0)
+    #expect(state.overlay.model.state == .error)
+}

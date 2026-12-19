@@ -26,6 +26,27 @@ import Testing
         return e
     }
 
+    @Test func namedBrowserOnlyHandlesTheNextWebLink() throws {
+        let opens = Opens()
+        let e = executor(.background, opens: opens)
+        let browser = URL(fileURLWithPath: "/Applications/Safari.app")
+        e.isBrowser = { $0 == browser }
+        e.runningPID = { _ in 123 }
+        let url = try #require(URL(string: "https://example.com"))
+        #expect(e.execute(.open(target: "Safari"), mapping: nil).ok)
+        #expect(e.execute(.open(target: url.absoluteString), mapping: nil).ok)
+        #expect(opens.calls.last?.0 == .link(url: url, browser: browser))
+        #expect(e.execute(.open(target: url.absoluteString), mapping: nil).ok)
+        #expect(opens.calls.last?.0 == .link(url: url, browser: nil))
+        #expect(e.execute(.open(target: "Safari"), mapping: nil).ok)
+        e.clearBrowserChoice()
+        #expect(e.execute(.open(target: url.absoluteString), mapping: nil).ok)
+        #expect(opens.calls.last?.0 == .link(url: url, browser: nil))
+        e.runningPID = { $0.hasSuffix("/Finder.app") ? 456 : nil }
+        #expect(e.execute(.open(target: "Downloads"), mapping: nil).ok)
+        #expect(e.lastPID == 456)
+    }
+
     @Test func webAndDraftUseOnlyTheWorkspace() throws {
         let opens = Opens()
         for (address, kind) in [("https://example.com", "url"), ("http://example.com/a", "url"),
@@ -138,9 +159,9 @@ import Testing
         #expect(e.lastPID == nil)
         #expect(e.execute(.open(target: "Safari"), mapping: nil).ok)
         #expect(e.lastPID == 4242 && e.targetPID(at: nil) == 4242)
-        // A folder opens in Finder and names no app to type into.
+        // A folder targets Finder even if it has not appeared yet.
         #expect(e.execute(.open(target: "downloads"), mapping: nil).ok)
-        #expect(e.lastPID == 4242)
+        #expect(e.lastPID == nil && e.launchingPath?.hasSuffix("/Finder.app") == true)
         // An app not in the running list yet (still launching): keys wait for
         // it and never go to the app used before (see the test below).
         e.runningPID = { _ in nil }

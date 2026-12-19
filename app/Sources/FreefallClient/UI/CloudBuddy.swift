@@ -107,7 +107,6 @@ struct CloudBuddy: View {
                 }
             }
             .offset(x: size * motion.gaze.width, y: size * (motion.gaze.height - 0.065))
-            .animation(.easeOut(duration: 0.1), value: motion.gaze)
         }
         .frame(width: size, height: size)
         .compositingGroup()

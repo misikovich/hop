@@ -229,6 +229,13 @@ import Testing
         #expect(Array(c.arguments.suffix(4)) == ["--app-provider", "fake:demo", "--stt", "parakeet:v3"])
     }
 
+    @Test func gigaAMRunsOnDevice() {
+        let id = "gigaam:v4-e2e-rnnt"
+        #expect(LocalSpeechModel.status(line: "\(id) ready")?.state == .ready)
+        #expect(BrainLaunch.Voice(model: id).serveArguments == ["--stt", id])
+        #expect(Disclosure.recipient(spec: id) == nil)
+    }
+
     @Test func fallsBackToUvThenExplains() throws {
         let uv = try command(nil, files: ["/src/freefall/pyproject.toml", "/opt/homebrew/bin/uv"])
         #expect(uv.executable == "/opt/homebrew/bin/uv")

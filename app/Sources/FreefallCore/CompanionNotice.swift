@@ -71,12 +71,16 @@ public struct CompanionNotice: Equatable, Sendable {
 
     /// The next step for each model failure, in the words the brain uses
     /// (providers/base.py `next_step`).
+    static let regionalStep = "Use standard routing or upgrade your OpenRouter plan for regional routing."
     static let keyStep = "Re-enter the key in Settings > Models."
     static let quotaStep = "Wait a minute or pick another model."
     static let slowStep = "Try again, or pick a faster model."
     static let networkStep = "Check your connection or proxy, then try again."
 
     static func modelProblem(_ lower: String) -> (short: String, step: String)? {
+        if lower.contains("regional routing requires") || lower.contains(regionalStep.lowercased()) {
+            return ("Plan excludes regional routing", regionalStep)
+        }
         if lower.contains("401") || lower.contains("403") || lower.contains("api key") || lower.contains("unauthorized") {
             return ("The model refused the key", keyStep)
         } else if lower.contains("429") || lower.contains("quota") || lower.contains("rate limit") {
@@ -95,7 +99,7 @@ public struct CompanionNotice: Equatable, Sendable {
         let named = ["timeout", "stuck", "max_turns", "unverified", "instant", "insert", "agent_acting", "acting_lock",
                      "audio", "audio_busy", "audio_empty", "capture_start"]
         guard !named.contains(code), let step = modelProblem(full.lowercased())?.step else { return full }
-        let known = [keyStep, quotaStep, slowStep, networkStep, "Re-enter the key", "Wait a minute",
+        let known = [regionalStep, keyStep, quotaStep, slowStep, networkStep, "Re-enter the key", "Wait a minute",
                      "Try again in a minute", "Check your connection"]
         if known.contains(where: { full.contains($0) }) { return full }
         return full + (full.hasSuffix(".") ? " " : ". ") + step

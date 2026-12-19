@@ -217,9 +217,9 @@ make app-wake
 open app/build/Freefall.app
 ```
 
-1. Leave **Live** off. In **Settings > Voice**, turn on **Listen for a wake phrase** and allow microphone access. Voice activation is off by default.
-2. Say **“Hop, open Safari”** and pause. The companion shows when Freefall is listening. About 640 ms of silence ends the request. Saying “Hop” alone times out after about three seconds. A request still going at 30 seconds is cancelled.
-3. To change the phrase, turn detection off, enter one to four English words, then turn it back on. **“Hey Freefall”** is more distinctive than “Hop”. Anyone nearby or audio playing on the Mac can trigger it. The phrase does not identify the speaker.
+1. Turn on **Voice activation** in the menu bar popover and allow microphone access. The waveform icon means Freefall is listening locally. Voice activation is off by default. You can change the phrase in **Settings > Voice** while activation is off.
+2. Say **“Hop, open Safari”** and pause. Hop stays below the built-in camera throughout the request, even with the menu closed. A separate marker shows action targets. On an external display setup with the laptop closed, Hop appears at the top center of the main display. About 640 ms of silence ends the request. Saying “Hop” alone times out after about three seconds. A request still going at 30 seconds is cancelled.
+3. To change the phrase, turn detection off, enter one to four English words, then turn it back on. A longer phrase such as **“Hey Hop”** can reduce accidental activations. Anyone nearby or audio playing on the Mac can trigger it. The phrase does not identify the speaker.
 
 While Freefall is running and connected, the detector keeps the microphone open, so macOS shows its microphone indicator. Quiet audio skips model inference, but keeping the microphone open still uses power. Detection runs on the Mac. A rolling 400 ms audio buffer helps keep the first word of your request and can include the end of the wake phrase. Once speech follows a match, Freefall sends the request through the same speech-to-text service as push to talk. Choose a local speech model in **Settings > Voice** to keep request audio on this Mac. Your usual screen and text sharing settings still apply.
 
@@ -304,7 +304,7 @@ stt_language = "fr"
 
 Restart the brain for the change to take effect (quit and reopen the app if it starts the brain for you). For a brain you start yourself, you can also set `FREEFALL_STT_LANGUAGE=fr`. The code goes to speech-to-text (OpenAI, Groq, a compatible server, whisper-local or Gemini) and tells the planner how to read you; Live mode detects the language itself. Leave it unset or empty to keep automatic language detection.
 
-The on-device Canary model uses this setting for English (`en`), French (`fr`), German (`de`) and Spanish (`es`). With `auto` or another language, Canary keeps its usual language preference. On-device Parakeet and Whisper still detect the language themselves.
+The on-device Canary model uses this setting for English (`en`), French (`fr`), German (`de`) and Spanish (`es`). With `auto` or another language, Canary keeps its usual language preference. On-device Parakeet, Whisper and GigaAM detect the language automatically.
 
 **Permissions.** Onboarding walks you through each one and opens the right System Settings page.
 
@@ -436,8 +436,9 @@ Speech-to-text (`--stt`) for push to talk: `openai:gpt-4o-mini-transcribe` by de
 | `canary:180m-flash` | 580 MB | English, French, German or Spanish, selected with `stt_language` or your system preference |
 | `whisper:small` | 250 MB | 99 languages, weaker on single words |
 | `whisper:turbo` | 1.1 GB | 99 languages, slow on Intel Macs |
+| `gigaam:v4-e2e-rnnt` | 253 MB | [GigaAM v4 E2E-RNN-T](https://huggingface.co/istupakov/gigaam-v4-onnx) for Russian and English with punctuation and capitalization |
 
-In the app, download and pick one in Settings > Voice. From the command line: `freefall speech-model install parakeet:v3`, then `freefall serve --stt parakeet:v3`. The speech engine (ONNX Runtime, about 121 MB) comes with Freefall.dmg; a source install adds it when its Python is 3.12 or 3.13 (`make app`, or `pip install -e '.[local-stt]'`). Nothing installs Python packages later: Settings > Voice only downloads the model. While a model here is in use, your voice stays on this Mac and Live mode stays off. Files come from Hugging Face, pinned to a revision and checked by SHA-256; a copy already downloaded by Handy is reused. After that, transcription is offline. Parakeet and Canary are by NVIDIA (CC BY 4.0), Whisper by OpenAI; the ONNX files are by istupakov and onnx-community.
+In the app, download and pick one in Settings > Voice. From the command line: `freefall speech-model install parakeet:v3`, then `freefall serve --stt parakeet:v3`. The speech engine (ONNX Runtime, about 121 MB) comes with Freefall.dmg; a source install adds it when its Python is 3.12 or 3.13 (`make app`, or `pip install -e '.[local-stt]'`). Nothing installs Python packages later: Settings > Voice only downloads the model. While a model here is in use, your voice stays on this Mac and Live mode stays off. Files come from Hugging Face, pinned to a revision and checked by SHA-256; a copy already downloaded by Handy is reused. After that, transcription is offline. Parakeet and Canary are by NVIDIA (CC BY 4.0), Whisper by OpenAI and GigaAM by Giga (MIT). The ONNX files are by istupakov and onnx-community.
 
 To remove a downloaded model, run `freefall speech-model remove <model>`, for example `freefall speech-model remove parakeet:v3`. If Windows says a file is in use, close the program using the model and retry. The command prints `missing` once the model folder is gone.
 
@@ -521,7 +522,7 @@ For models that use a 0–1000 grid, Guide scales each point of a pen or marker 
 
 ## What leaves your computer
 
-While Freefall runs, it streams your screen to the model you pick, like other screen agents. The first time, one screen says so before any frame is sent: "Freefall sends your screen, your voice and the text of the app you are using to <provider>, while it is running." You accept it once. While it is connected, the menu bar shows what goes where: "Screen → OpenAI" while it works for you, "Shared with OpenAI when you ask" while idle, and "OpenRouter (Google model)" when a router passes your request on.
+While Freefall runs, it streams your screen to the model you pick, like other screen agents. The first time, one screen says so before any frame is sent: "Freefall sends your screen, your voice and the text of the app you are using to <provider>, while it is running." You accept it once. While it is connected, the menu-bar icon (no text) shows when it is working for you, and its tooltip and the first line of its popover say what goes where: "Sending your screen, voice and app text to OpenAI" while it works, "Shared with OpenAI when you ask" while idle, and "OpenRouter (Google model)" when a router passes your request on.
 
 The Windows and Linux previews do the same in the terminal. A run with `--text` prints the hosted services the brain reports and waits for Enter before the first frame; `--yes` accepts on the command line. The answer is kept in `~/.freefall/client-consent.json`, and a run that names a service you have not accepted asks again. A run without `--text` only checks the connection and sends no frame. `--fake` sends a test image, never your screen, and does not ask.
 

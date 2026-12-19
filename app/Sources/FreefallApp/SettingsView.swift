@@ -24,6 +24,7 @@ struct SettingsView: View {
     @ObservedObject var state: AppState
     @ViewState var pane: Pane? = .general
     @StateObject var mic = MicrophonePermission()
+    @ViewState private var permissionSnapshot: InputReadiness.Permissions?
     @StateObject var appNotes = AppNotesModel()
     @ViewState var reportNote: String?
     @ViewState var noteApp = ""
@@ -88,8 +89,9 @@ struct SettingsView: View {
                     }
                     Text("Careful waits for the screen to settle after every step.").font(T.callout).foregroundStyle(P.ink2)
                 }
-                Toggle("Show the buddy", isOn: $state.showBuddy)
-                Toggle("Follow my cursor when idle", isOn: $state.followCursor)
+                Toggle("Show Hop", isOn: $state.showBuddy)
+                Toggle("Have Hop follow my cursor", isOn: $state.followCursor)
+                Text(state.followCursor ? "Hop listens and thinks below the camera." : "Hop stays below the camera, even during actions.").font(T.callout).foregroundStyle(P.ink2)
             }
             Section(header: FormHeader("Drawing on screen")) {
                 Toggle(isOn: $state.drawingOn) {
@@ -351,12 +353,12 @@ struct SettingsView: View {
             }
             Section(header: FormHeader("What the model sees")) {
                 Toggle("Let the model see Freefall", isOn: $state.letModelSeeFreefall)
-                Text("Off: the buddy, pills and popover are hidden from screen capture.").font(T.callout).foregroundStyle(P.ink2)
+                Text("Off: Hop, pills and popover are hidden from screen capture.").font(T.callout).foregroundStyle(P.ink2)
             }
             memorySection
             appNotesSection
             Section(header: FormHeader("Permissions")) {
-                let granted = state.currentPermissions()
+                let granted = permissionSnapshot ?? state.currentPermissions()
                 permissionRow("Screen Recording", granted.screenRecordingWorks) {
                     PermissionsModel.open("Privacy_ScreenCapture")
                 }
@@ -374,12 +376,23 @@ struct SettingsView: View {
                     Task { await mic.resolve { PermissionsModel.open("Privacy_Microphone") } }
                 }
                 .disabled(mic.requesting)
-                .onAppear { mic.refresh() }
+                .onAppear { refreshPermissions() }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                    mic.refresh()
+                    refreshPermissions()
+                }
+                .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in
+                    refreshPermissions()
                 }
             }
         }
+    }
+
+    private func refreshPermissions() {
+        let current = state.currentPermissions()
+        guard current != permissionSnapshot else { return }
+        permissionSnapshot = current
+        mic.refresh()
+        state.recordStatus(current)
     }
 
     /// Running apps for the Private mode picker, keeping the saved one listed.
@@ -662,12 +675,12 @@ private struct VoiceActivationSection: View {
     var body: some View {
         Section(header: FormHeader("Voice activation")) {
             Toggle("Listen for a wake phrase", isOn: Binding(get: { state.wakeEnabled }, set: state.setWake))
-            TextField("Wake phrase", text: $state.wakePhrase, prompt: Text("Hop"))
+            TextField("Wake phrase", text: $state.wakePhrase, prompt: Text(WakeModel.defaultPhrase))
                 .disabled(state.wakeEnabled)
             Group {
                 switch state.wakeStatus {
                 case .off:
-                    Text("Choose one to four English words. Try “Hey Freefall” for fewer accidental activations.")
+                    Text("Say “Hop” to bring up Hop, or choose one to four English words.")
                 case .starting:
                     Text("Starting on this Mac…")
                 case .paused:

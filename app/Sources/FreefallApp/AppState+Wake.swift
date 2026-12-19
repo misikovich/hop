@@ -59,19 +59,8 @@ extension AppState {
         guard on, !quietSessions, !firstLook else { return }
         wakePhrase = wakePhrase.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         defaults.set(wakePhrase, forKey: "wakePhrase")
-        if readPermissions().microphone == .notAsked {
-            AVCaptureDevice.requestAccess(for: .audio) { [weak self] _ in
-                DispatchQueue.main.async { self?.startWakeIfReady() }
-            }
-        } else {
-            startWakeIfReady()
-        }
-    }
-
-    private func startWakeIfReady() {
-        guard wakeEnabled else { return }
-        if status == .off, session == nil, disclosureAccepted, wakeBlocked.isEmpty {
-            connect()
+        if status != .connected, status != .connecting, wakeBlocked.isEmpty {
+            connect()  // also handles first disclosure and retrying a failed connection
         } else {
             armWake()
         }
@@ -95,13 +84,27 @@ extension AppState {
     func armWake() {
         guard wakeEnabled, wakeRun == nil else { return }
         guard canArmWake else { wakeStatus = .paused; return }
-        if let problem = checkReadiness(for: .spoken) {
-            wakeStatus = .failed(problem.short)
+        // An enabled installation can need fresh microphone permission after
+        // a rebuild. Only request it with consent, while connected and unlocked.
+        switch readPermissions().microphone {
+        case .notAsked:
+            guard !requestingWakeMic else { return }
+            requestingWakeMic = true
+            wakeStatus = .starting
+            AVCaptureDevice.requestAccess(for: .audio) { [weak self] allowed in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.requestingWakeMic = false
+                    guard self.wakeEnabled else { return }
+                    if allowed { self.armWake() }
+                    else { self.wakeStatus = .failed("Allow microphone access in Settings → Privacy.") }
+                }
+            }
             return
-        }
-        guard readPermissions().microphone == .allowed else {
+        case .denied, .restricted:
             wakeStatus = .failed("Allow microphone access in Settings → Privacy.")
             return
+        case .allowed: break
         }
         let run = WakeRun()
         wakeRun = run
@@ -123,6 +126,7 @@ extension AppState {
                 return
             }
             self.wakeStatus = .armed
+            NSLog("Freefall wake detector armed")
             run.timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self, weak run] _ in
                 guard let self, let run, self.wakeRun === run else { return }
                 if run.stalled { self.wakeFailed("No microphone audio. Check the input and try again.") }
@@ -134,6 +138,7 @@ extension AppState {
     private func wakeFailed(_ problem: String) {
         suspendWake()
         wakeStatus = .failed(problem)
+        NSLog("Freefall wake detector failed")
     }
 
     func suspendWake(cancel: Bool = true) {
@@ -169,7 +174,7 @@ extension AppState {
         switch event {
         case .detected:
             guard canArmWake, !wakeInterrupted, runningUserTask == nil,
-                  label != .thinking, label != .working, checkReadiness(for: .spoken) == nil else {
+                  label != .thinking, label != .working else {
                 run.reset()
                 return
             }
@@ -181,6 +186,14 @@ extension AppState {
             if !run.streaming {
                 guard disclosureAccepted, runningUserTask == nil else {
                     finishWake()
+                    return
+                }
+                // Local detection needs only the mic. Require all action
+                // permissions before forwarding even the first audio frame.
+                if let problem = checkReadiness(for: .spoken) {
+                    finishWake(cancel: true)
+                    overlay.model.showError(problem.short)
+                    showProblem(problem.full)
                     return
                 }
                 session.beginTalk()

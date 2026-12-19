@@ -609,3 +609,29 @@ def test_open_refusals_stay_instant_and_never_call_planner(
 
     asyncio.run(run())
     assert net.calls == []
+
+
+@pytest.mark.parametrize("text", ["Хоп, ты открыл 3 вкладки!", "You opened 7 browser tabs!", "You opened too many tabs."])
+def test_duplicate_tab_report_only_asks_for_clarification(text):
+    intent = instant.match(text)
+    assert intent and intent.kind == "say"
+    lines = instant.plan(intent, 800, 600, None)
+    assert len(lines) == 1 and parse_line(lines[0]).verb == "say"
+    assert instant.match(text + " Close the extras.") is None
+
+
+def test_spoken_duplicate_report_cannot_post_browser_input(monkeypatch):
+    as_brain_host(monkeypatch, "macos")
+
+    async def run():
+        async with client("background", decider="local") as (ws, session):
+            await session.heard("Хоп, ты открыл 3 вкладки!")
+            reply = await until(ws, "say")
+            assert "дубликаты" in reply["text"]
+            commands = (await until(ws, "computer.commands"))["cmds"]
+            assert len(commands) == 1 and commands[0]["line"].startswith("say ")
+            await ack(ws, commands[0])
+            await asyncio.wait_for(session.job, 2)
+            assert not session.acted
+
+    asyncio.run(run())

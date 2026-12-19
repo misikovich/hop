@@ -212,8 +212,10 @@ struct PracticeStage: View {
                     .fixedSize()
                     .offset(x: 470, y: 64)
             }
-            BuddyView(state: buddy).scaleEffect(1.4)
-                .position(target)
+            if phase != .idle {
+                BuddyView(state: buddy)
+                    .position(x: target.x, y: target.y - (buddy == .working ? 30 : 0))
+            }
             if phase.running && phase != .asked {
                 Text(phase.caption).font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
                     .padding(.horizontal, 10).frame(height: 26)

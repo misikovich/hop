@@ -24,6 +24,14 @@ import Testing
         }
     }
 
+    @Test func regionalRoutingDenialIsNotAKeyError() {
+        let error = "HTTP 403 from eu.openrouter.ai: Regional routing requires a Business or Enterprise plan."
+        let notice = CompanionNotice.error(code: "task", message: error)
+        #expect(notice.short == "Plan excludes regional routing")
+        #expect(notice.full == error + " " + CompanionNotice.regionalStep)
+        #expect(CompanionNotice.error(code: "task", message: notice.full).full == notice.full)
+    }
+
     @Test func aLongModelErrorGetsAPlainLineAndTheCardKeepsTheReason() {
         let quota = "Task failed: ProviderError: HTTP 429 from api.example.com: rate limit reached for requests"
         #expect(CompanionNotice.error(code: "task", message: quota).short == "The model is busy or out of quota")

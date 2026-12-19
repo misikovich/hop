@@ -149,6 +149,7 @@ def _key_vendors(spec: str) -> list[str]:
         "parakeet",
         "canary",
         "whisper",
+        "gigaam",
     }:
         return []
     if vendor == "structured":
@@ -1592,13 +1593,15 @@ def build_parser() -> argparse.ArgumentParser:
         "FREEFALL_DECIDER / FREEFALL_STT or --decider / --stt), never just because its key is set",
     )
     serve.set_defaults(func=cmd_serve)
+    from .audio import local_speech
+
     speech = sub.add_parser("speech-model", help="on-device speech-to-text: download, check or remove the model")
     speech.add_argument("action", choices=["install", "status", "remove"])
     speech.add_argument(
         "model",
         nargs="?",
-        default="parakeet:v3",
-        choices=["parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo"],
+        default=local_speech.DEFAULT,
+        choices=list(local_speech.MODELS),
     )
     speech.set_defaults(func=cmd_speech_model)
     mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")

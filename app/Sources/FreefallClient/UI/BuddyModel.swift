@@ -18,7 +18,11 @@ public final class BuddyModel: ObservableObject {
         public var shake: CGFloat = 0
         public var time: Double = 0
         var cloud: CloudMotion?
-        var inCommandBox = false
+        var pointing = false
+        var pinnedCenter: CGPoint?
+        var atCamera: Bool { pinnedCenter != nil }
+        var companionCenter: CGPoint { pinnedCenter ?? tip }
+        var cloudOffset: CGFloat { pointing ? -30 : 0 }
 
         mutating func apply(_ flight: Flight, at time: Double) {
             (tip, tilt, scale) = flight.pose(at: time)
@@ -120,6 +124,7 @@ public final class BuddyModel: ObservableObject {
     }
 
     public var followPointer = true
+    var cameraAnchor: CGPoint?
     /// The command box can outlive its window being visible.
     weak var commandCloud: NSView?
     private var cloudStart: Double?
@@ -355,7 +360,15 @@ public final class BuddyModel: ObservableObject {
         let lv = micLevel + (rawLevel - micLevel) * (1 - exp(-dt / tau))
         if abs(lv - micLevel) > 0.002 { micLevel = lv }
 
-        if let tr = tracePath, t >= tr.start, flight.map({ $0.finished(at: t) }) ?? true {
+        // Anchor immediately so the entrance starts below the camera, even if
+        // the pointer is on another display. A precise action still owns its target.
+        // A target may move across displays independently of the companion.
+        p.pinnedCenter = !followPointer || state == .listening || state == .thinking ? cameraAnchor : nil
+        if let anchor = p.pinnedCenter,
+           flight == nil, tracePath == nil, !previewing, holdUntil == nil {
+            p.tip = anchor
+            velocity = .zero
+        } else if let tr = tracePath, t >= tr.start, flight.map({ $0.finished(at: t) }) ?? true {
             flight = nil  // landed on the pen's start
             let done = t >= tr.start + tr.duration
             p.tip = (done ? tr.points.last : Polyline.point(tr.points, at: (t - tr.start) / max(tr.duration, 0.01))) ?? p.tip
@@ -412,19 +425,20 @@ public final class BuddyModel: ObservableObject {
         if let h = holdUntil, t >= h { holdUntil = nil; velocity = .zero }
         if let r = ripple, t - r.time > 0.6 { ripple = nil }
         if let b = burstStart, t - b > 0.7 { burstStart = nil }
-        // Keep the precise cursor for actions, including safety previews and
-        // Guide marks that may arrive while the label still says Thinking.
-        let pointing = flight != nil || previewing || holdUntil != nil || tracePath != nil
-        p.inCommandBox = !pointing && commandCloud?.window?.isVisible == true
-        if visible, state.showsCloud, !pointing, !p.inCommandBox {
+        // The target stays exact even when Hop is in the command box.
+        p.pointing = flight != nil || previewing || holdUntil != nil || tracePath != nil || state == .working
+        let active = state != .idle || bubble != nil || p.pointing
+        if visible, active, p.atCamera || commandCloud?.window?.isVisible != true {
             let start = cloudStart ?? t
             cloudStart = start
-            let look = CGSize(width: pointer.x - p.tip.x, height: pointer.y - p.tip.y)
+            let look = CGSize(width: pointer.x - p.companionCenter.x,
+                              height: pointer.y - p.companionCenter.y - (p.atCamera ? 0 : p.cloudOffset))
             p.cloud = CloudMotion(age: t - start, pointer: look, reduce: Theme.Motion.reduce)
         } else {
             cloudStart = nil
             p.cloud = nil
         }
+        if !active { p.pinnedCenter = nil }
         pose = p
     }
 }

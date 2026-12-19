@@ -274,7 +274,7 @@ def test_whisper_local_is_the_default_loopback_spec():
     assert stt.base_url == "http://127.0.0.1:8178/v1" and stt.language == "es"
     assert make_stt("whisper-local:Systran/faster-whisper-small", cfg).model == "Systran/faster-whisper-small"
     assert voice_stays_local(cfg) and not voice_stays_local(Config())
-    for spec in ("parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo"):
+    for spec in ("parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo", "gigaam:v4-e2e-rnnt"):
         assert voice_stays_local(Config(stt=spec)), spec
 
 

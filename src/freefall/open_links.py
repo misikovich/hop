@@ -14,6 +14,17 @@ REFUSED = "open_scheme_refused: use an HTTP or HTTPS link or a mailto draft"
 INVALID = "open_invalid_url: check the address and encode spaces as %20"
 
 
+def web_link_key(name: str) -> str | None:
+    """Identity for an acknowledged web open. Keep path case, query and fragment."""
+    if not name.lower().startswith(("https://", "http://")) or link_error(name):
+        return None
+    url = urlsplit(name)
+    host = url.netloc.lower()
+    if url.port == (443 if url.scheme == "https" else 80):
+        host = host.rsplit(":", 1)[0]
+    return url._replace(netloc=host, path=url.path or "/").geturl()
+
+
 def instant_link(name: str) -> str | None:
     """Recognize explicit schemes even when invalid, so the planner never retries them.
 

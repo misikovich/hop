@@ -103,6 +103,8 @@ label X Y "text"                          (a short tag)
 erase @id | clear                         (remove a named drawing, or all)
 answer "text"                             (a written answer card: full detail, \\n for new lines, ## headings, 1. steps, - lists)
 - Just before a step the user should see coming (sending, deleting, a hard-to-find control), box or arrow its target with a 1-3 word label, then act.
+- When the user asks you to draw or show something on the screen, draw it in one reply: at most 6 shapes, labels naming what is really on screen, then done in that same reply.
+- For a table drawn on screen, use exactly 3 rows of 2 overlay label commands each (6 labels total, no title). Align the columns and keep each cell short. Never open another app or substitute a Markdown answer for an overlay.
 - When the user asks a question instead of giving a task, write the answer in full with answer "...", then done.
 """
 
@@ -129,6 +131,8 @@ SYSTEM_PROMPT = _platform_prompt()
 # every mode. The terminal runner has no such command and keeps Spotlight.
 _MAC_SPOTLIGHT_LINE = """- Prefer keyboard shortcuts: cmd+space opens Spotlight, cmd+l focuses a browser address bar, cmd+t opens a new tab, cmd+tab switches apps."""
 _MAC_OPEN_LINES = """- To open an app or a folder, or to switch to an app, write open "Name" (open "Safari", open "TextEdit", open "Downloads"). Never use Spotlight (cmd+space) or cmd+tab for that: system-wide shortcuts do not reach the app you are working in.
+- For websites use open "https://example.com" directly. For a named browser emit TWO consecutive open lines in one reply: open "Safari" then open "https://example.com" on the next line. Use the requested browser and URL. Write the official app name even when speech spells it phonetically in another alphabet (e.g. Сафари → Safari). Do not type URLs or press Return. If opening the site is the entire request, end that reply with done. Never reopen a link to check whether it loaded.
+- To find a desktop file, open "Desktop" in Finder, then inspect the new frame for the requested filename. Use a visible matching item. Never guess a series of icon positions.
 - Prefer keyboard shortcuts inside an app: cmd+l focuses a browser address bar, cmd+t opens a new tab, cmd+n a new window or document."""
 OPEN_COMMAND_LINE = (
     'open "https://example.com" or open "mailto:user@example.com" (draft only, never sends; encode spaces as %20)\n'
@@ -143,7 +147,9 @@ BACKGROUND_HINT = (
     "Keys go to the app you last opened or clicked in, so system-wide shortcuts (Spotlight, the app switcher, "
     'Mission Control) do nothing: open an app with open "Name", and click inside a window before typing or '
     "pressing keys there. An app you open stays behind the window in front in this mode (it never comes to "
-    "the front), and keys go to it all the same: never open it again to bring it forward."
+    "the front), and keys go to it all the same: never open it again to bring it forward. "
+    "Hidden tabs and windows can be open even if you cannot see them. Never infer their absence from a screenshot. "
+    "If the user reports a mistake without asking for an action, acknowledge it and ask before changing anything."
 )
 
 GRID_NOTE = "coordinates are on a 0-1000 grid over the attached screenshot: 0 0 is top-left, 1000 1000 bottom-right"
@@ -395,6 +401,8 @@ def build_context(
         lines.extend(elements)
     lines.append(f"Held modifiers: {held}")
     lines.append("Confirmed commands: " + ("; ".join(confirmed[-12:]) if confirmed else "none"))
+    if confirmed and not dry_run and not guide:
+        lines.append("An ok input was dispatched. Check the screenshot or accessibility state for the effect before claiming success.")
     if feedback:
         lines.append("Feedback: " + " | ".join(feedback[-6:]))
     for h in hints or []:

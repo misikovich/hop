@@ -135,6 +135,8 @@ def next_step(exc: BaseException) -> str | None:
     """What the user can do about a failed model call, in one sentence."""
     for e in _chain(exc):
         status = _status(e)
+        if status == 403 and "regional routing requires" in str(e).lower():
+            return "Use standard routing or upgrade your OpenRouter plan for regional routing."
         if status in (401, 403):
             return "Re-enter the key in Settings > Models (or check the key variable for the command line)."
         if status == 429:

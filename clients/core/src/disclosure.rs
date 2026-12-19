@@ -26,6 +26,7 @@ const OFFLINE: &[&str] = &[
     "parakeet",
     "canary",
     "whisper",
+    "gigaam",
 ];
 
 fn company(vendor: &str) -> Option<&'static str> {
@@ -293,7 +294,7 @@ mod tests {
         assert_eq!(recipient("jev", &none).as_deref(), Some("TypeSafe"));
         assert_eq!(recipient("groq:whisper-large-v3", &none).as_deref(), Some("Groq"));
         assert_eq!(recipient("whisper-local", &none), None);
-        for local in ["parakeet:v3", "canary:180m-flash", "whisper:small", "off"] {
+        for local in ["parakeet:v3", "canary:180m-flash", "whisper:small", "gigaam:v4-e2e-rnnt", "off"] {
             assert_eq!(recipient(local, &none), None, "{local}");
         }
         assert_eq!(recipient("someco:model", &none).as_deref(), Some("someco"));

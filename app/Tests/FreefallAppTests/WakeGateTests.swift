@@ -16,6 +16,14 @@ private final class Spotter: WakeDetecting {
     func reset() {}
 }
 
+@Test func wakeRoundedHopAllowsNaturalTimingWithoutLimitingCustomPhrases() {
+    for span: Float in [0.12, 0.16, 0.20, 0.240001] {
+        #expect(WakeModel.acceptsMatch(keyword: "rounded", phoneSpan: span))
+    }
+    #expect(!WakeModel.acceptsMatch(keyword: "rounded", phoneSpan: 0.28))
+    #expect(WakeModel.acceptsMatch(keyword: "wake", phoneSpan: 1.2))
+}
+
 @Test func wakeIdleSkipsInferenceAndAnEmptyWakeNeverSendsAudio() {
     let model = Spotter(), gate = WakeGate(model)
     var events: [WakeGate.Event] = []

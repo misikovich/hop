@@ -357,9 +357,12 @@ final class AppState: ObservableObject {
     @Published var tasks: [TaskRecord] = []
     @Published var draft = ""
     @Published var listening = false
+    /// This listening turn came from the mic button and sends on a pause.
+    @Published var handsFreeTalk = false
     @Published var wakeEnabled = false
-    @Published var wakePhrase = "Hop"
+    @Published var wakePhrase: String
     @Published var wakeStatus = WakeStatus.off
+    var requestingWakeMic = false
     var wakeRun: WakeRun?
     var wakeBlocked = Set<String>()
     var wakeFactory: (String) throws -> WakeDetecting = WakeModel.open
@@ -481,7 +484,7 @@ final class AppState: ObservableObject {
         self.microphones = microphones
         self.mic = mic
         let d = store
-        wakePhrase = d.string(forKey: "wakePhrase") ?? "Hop"
+        wakePhrase = d.string(forKey: "wakePhrase") ?? WakeModel.defaultPhrase
         wakeEnabled = d.bool(forKey: "wakeEnabled") && WakeModel.directory != nil
         // Not ⌃Space on a Mac where macOS switches the input source on it: the
         // default, and a saved ⌃Space once (the popover says so). Sample and
@@ -529,7 +532,7 @@ final class AppState: ObservableObject {
         let storedCountdown = d.object(forKey: "countdown") as? Int ?? 3
         countdown = min(10, max(1, storedCountdown))
         showBuddy = d.object(forKey: "showBuddy") as? Bool ?? true
-        followCursor = d.object(forKey: "followCursor") as? Bool ?? true
+        followCursor = d.object(forKey: "followCursor") as? Bool ?? false
         speed = d.object(forKey: "speed") as? Double ?? 0.5
         letModelSeeFreefall = d.bool(forKey: "seeFreefall")
         drawingOn = d.object(forKey: "drawingOn") as? Bool ?? true
@@ -700,11 +703,6 @@ final class AppState: ObservableObject {
     /// since the user last agreed (nil on the first run).
     var disclosureNewLine: String? {
         consent.accepted == nil ? nil : Disclosure.newRecipientsLine(consent.unaccepted(shownRecipients))
-    }
-
-    var menuBarTitle: String {
-        Disclosure.menuBarTitle(capture: captureMode, targetApp: sharedApp, recipients: recipients(includeLive: live),
-                                active: menuBarActivity.isActive)
     }
 
     /// What the session gets: Demo forces dry run whatever the mode switch says.
@@ -1260,13 +1258,14 @@ final class AppState: ObservableObject {
 
     /// Starts the watchdog for one capture run and wires the mic callbacks to
     /// that run's generation, so a late callback from an earlier run is ignored.
-    private func beginAudioCapture(requiresLive: Bool) {
+    private func beginAudioCapture(requiresLive: Bool, endsOnPause: Bool = false) {
         audioWarningShowing = false
         audioWatchLock.lock()
         audioGeneration &+= 1
         let gen = audioGeneration
         audioWatch.start(now: audioClock())
         audioWatchLock.unlock()
+        let endpoint = endsOnPause ? TalkEndpoint() : nil
         mic.onLevel = { [weak self] lv in
             DispatchQueue.main.async {
                 guard let self, self.audioGeneration == gen else { return }
@@ -1283,9 +1282,22 @@ final class AppState: ObservableObject {
             self.audioSeq &+= 1
             self.session?.sendAudio(c, seq: self.audioSeq)
             self.noteAudio(gen, at: self.audioClock())
+            if let endpoint, let verdict = endpoint.feed(c) {
+                DispatchQueue.main.async { [weak self] in self?.talkEnded(verdict, generation: gen) }
+            }
         }
         stopAudioWatch?()
         stopAudioWatch = startAudioWatch { [weak self] in self?.checkMicrophoneAudio() }
+    }
+
+    /// Click-to-talk heard the user stop: send, as releasing the shortcut does.
+    private func talkEnded(_ verdict: SpeechEndpoint.Verdict, generation gen: Int) {
+        audioWatchLock.lock()
+        let current = audioGeneration == gen
+        audioWatchLock.unlock()
+        guard current, listening, handsFreeTalk, !live, wakeStatus != .listening else { return }
+        NSLog("Freefall: click-to-talk sent after %@", "\(verdict)")
+        stopListening()
     }
 
     private func endAudioCapture() {
@@ -1414,8 +1426,11 @@ final class AppState: ObservableObject {
         armWake()
     }
 
-    /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
-    func startListening() {
+    /// Push to talk: hold the talk shortcut, release to send. `handsFree`
+    /// (the mic button): one click, and the request is sent when the user
+    /// pauses (`SpeechEndpoint`); a second click sends at once. In Live mode
+    /// the mic is already open.
+    func startListening(handsFree: Bool = false) {
         session?.stopSpeaking()  // the talk shortcut silences Freefall at once
         guard !live, !listening || wakeStatus == .listening else { return }
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
@@ -1429,10 +1444,11 @@ final class AppState: ObservableObject {
         session?.resumeInput()
         mic.deviceID = chosenMicrophone
         session?.beginTalk()
-        beginAudioCapture(requiresLive: false)
+        beginAudioCapture(requiresLive: false, endsOnPause: handsFree)
         do {
             try mic.start()
             listening = true
+            handsFreeTalk = handsFree
             overlay.model.set(state: .listening)
         } catch {
             endAudioCapture()
@@ -1450,6 +1466,7 @@ final class AppState: ObservableObject {
         mic.stop()
         endAudioCapture()
         listening = false
+        handsFreeTalk = false
         session?.endAudio()
         overlay.model.set(state: .thinking)
         armWake()
@@ -1758,7 +1775,7 @@ final class PermissionsModel: ObservableObject {
             if !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess() }
         case "Privacy_Accessibility":
             if !AXIsProcessTrusted() {
-                _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+                _ = AXPermission.check(prompt: true)
             }
         default: break
         }

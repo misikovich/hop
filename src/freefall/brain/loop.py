@@ -43,7 +43,7 @@ from ..commands import (
 )
 from ..decide import base as dq
 from ..decide.base import Decider
-from ..open_links import SCHEME
+from ..open_links import SCHEME, web_link_key
 from ..providers.base import Message, Provider, ProviderError, blip_delay, next_step, unreadable_reply
 from ..redact import error_text
 from ..safety.gate import (
@@ -104,6 +104,12 @@ RETARGET_POLL_S = 0.05
 # cannot change and more turns only repeat the refusal.
 REFUSED_TURNS_LIMIT = 3
 REFUSED_STUCK = "every line was refused"
+# Told after a turn that only drew on the overlay; a second such turn ends
+# the run as done (`_drew_only`).
+DREW_ONLY_FEEDBACK = (
+    "Your drawings are on the screen now. If drawing or showing was the task, reply with done \"summary\" "
+    "alone: do not draw more. Otherwise carry on with the next action."
+)
 # Told after an app opened in Background mode (the client said `open: app`).
 BACKGROUND_OPENED = (
     "{line} ran. In Background mode the app opens but stays behind the window in front, so the screenshot "
@@ -568,6 +574,7 @@ class Brain:
         self._last_dispatch_client_t: float | None = None  # the client's own clock (ack `at`)
         self._last_posted_client_t: float | None = None  # same, for _last_mutating_cmd only
         self._last_mutating_cmd: Command | None = None
+        self._failed_double_at: int | None = None
         self._changes_at_mutation: int | None = None  # the ring's change count before that command
         self._seq_at_mutation: int | None = None  # the ring's newest frame seq before that command
         self._prefetch: _Prefetch | None = None  # speculative next-turn stream
@@ -593,9 +600,13 @@ class Brain:
         # Verbs this turn ran (refused and denied lines included): a turn of
         # only say (and note/task) lines is a question to the user.
         self._turn_verbs: set[str] = set()
+        # Turns in a row that only drew on the overlay (`_drew_only`).
+        self._draw_only_turns = 0
         self.draw_budget = draw.DrawBudget()
         # Repeated-step guard: the action lines of this turn and of the last
         # turn that acted, and how many turns in a row repeated them.
+        self._opened_links: set[str] = set()
+        self._last_context_click: tuple[int, int] | None = None
         self._turn_actions: list[str] = []
         self._prev_actions: list[str] = []
         self._repeat_streak = 0
@@ -1421,7 +1432,10 @@ class Brain:
             return
         if "stroke_checked" not in timing.extra and self.skips_past_stroke_limit(cmd, timing, assessment):
             return
-        if cmd.verb in MUTATING and self._repeats(cmd):
+        # Only the serial dispatcher sees the result of the preceding
+        # command, including when both came from one streamed reply.
+        duplicate = self._background_duplicate(cmd)
+        if duplicate or (cmd.verb in MUTATING and self._repeats(cmd)):
             self._not_run(cmd)
             if assessment is not None:
                 assessment.cancel()
@@ -1430,8 +1444,14 @@ class Brain:
             timing.dispatched_t = self.clock.now()
             timing.extra["verdict"] = "deny"
             timing.extra["repeat_skipped"] = True
-            self._repeat_blocked.append("type [redacted]" if cmd.verb in ("type", "el_type") else cmd.as_written)
-            self.confirmed.append(f"{cmd.as_written} (skipped: the same action already ran in the last two turns)")
+            if duplicate:
+                # Later lines can assume the skipped input moved focus.
+                self._refused_turn = True
+                self.feedback.append(duplicate + " The rest of that reply was skipped.")
+                self.confirmed.append(f"{cmd.as_written} (skipped: already dispatched)")
+            else:
+                self._repeat_blocked.append("type [redacted]" if cmd.verb in ("type", "el_type") else cmd.as_written)
+                self.confirmed.append(f"{cmd.as_written} (skipped: the same action already ran in the last two turns)")
             self.print(f"  SKIPPED {cmd.raw}: repeated")
             self._log("repeat_skipped", line=cmd.raw)
             self._finish_timing(timing)
@@ -1579,6 +1599,9 @@ class Brain:
             self._last_dispatch_t = timing.dispatched_t
             self._last_dispatch_client_t = res.posted_client_t
             if res.error is None:
+                if self.cfg.background and not self.cfg.dry_run:
+                    self._remember_background_action(cmd)
+                self._failed_double_at = None
                 self._last_mutating_cmd, self._changes_at_mutation = cmd, changes0
                 self._seq_at_mutation = seq0
                 self._last_posted_client_t = res.posted_client_t
@@ -2079,6 +2102,7 @@ class Brain:
         stopped = False
         text_parts: list[str] = []
 
+        double_queued = False
         done_queued = False
         cut = ""
         # A rejected line stops the rest of its reply: the lines after it were
@@ -2089,7 +2113,7 @@ class Brain:
         skipped: list[str] = []
 
         def handle(parsed: list, now: float, ls: float | None) -> None:
-            nonlocal n_cmds, done_queued, rejected
+            nonlocal n_cmds, done_queued, rejected, double_queued
             pt = getattr(self.provider, "timing", None)
             headers_t = _mono_to_session(self.clock, getattr(pt, "headers_at", None))
             for p in parsed:
@@ -2111,6 +2135,23 @@ class Brain:
                     self._log("rejected", raw=p.raw, reason=p.reason)
                     rejected = True
                     continue
+                # A file may open over the next target. Never act on a
+                # second icon from the same pre-launch background frame.
+                if self.cfg.background and not self.cfg.dry_run and p.verb == "double":
+                    if (
+                        self._failed_double_at is not None
+                        and self._failed_double_at == getattr(self.ring, "changes", None)
+                    ):
+                        self.feedback.append("Double-click skipped on the unchanged screen. Use another method or ask for help.")
+                        if not n_cmds:
+                            self._refused_turn = True
+                        rejected = True
+                        continue
+                    if double_queued:
+                        self.feedback.append("Second double-click skipped. Check the new screen before another action.")
+                        rejected = True
+                        continue
+                    double_queued = True
                 n_cmds += 1
                 self._turn_commands = n_cmds  # a line went to the dispatcher: this turn is never planned again
                 t = ActionTiming(
@@ -2248,6 +2289,37 @@ class Brain:
         """This turn said something and did nothing else: no action, no wait,
         no pointing or inspecting, no done."""
         return "say" in self._turn_verbs and self._turn_verbs <= {"say", "note", "task"}
+
+    def _drew_only(self) -> bool:
+        """This turn drew on the screen overlay (shapes, labels, an answer
+        card, the pointer) and did nothing else: no action, wait or inspect."""
+        drew = self._turn_verbs & (draw.ALL_DRAW_VERBS | {"point"})
+        return bool(drew) and self._turn_verbs <= draw.ALL_DRAW_VERBS | {"point", "say", "note", "task", "done"}
+
+    @staticmethod
+    def _context_click(cmd: Command) -> tuple[int, int] | None:
+        if cmd.verb == "click" and cmd.args.get("button") == "right":
+            return cmd.args["x"], cmd.args["y"]
+        return None
+
+    def _remember_background_action(self, cmd: Command) -> None:
+        # Wait/inspect and unrelated frame changes do not reset menu state.
+        self._last_context_click = self._context_click(cmd)
+        if cmd.verb == "open" and (key := web_link_key(cmd.args["text"].strip())):
+            self._opened_links.add(key)
+            self.feedback.append(
+                "The browser accepted the link in the background. It may be hidden. Do not reopen it. "
+                "If asked only to open the link, reply done now. Page contents are not verified."
+            )
+
+    def _background_duplicate(self, cmd: Command) -> str | None:
+        if not self.cfg.background or self.cfg.dry_run:
+            return None
+        if cmd.verb == "open" and web_link_key(cmd.args["text"].strip()) in self._opened_links:
+            return "This link already opened in this task. If opening it was the goal, reply done alone."
+        if self._last_context_click is not None and self._context_click(cmd) == self._last_context_click:
+            return "Already right-clicked here. Use a visible menu item or ask the user for help."
+        return None
 
     def _repeats(self, cmd: Command) -> bool:
         """Record an action line; True when it should not run: the last two
@@ -2411,10 +2483,15 @@ class Brain:
                     )
                 elif cmd.verb in ("click", "double", "el_press"):
                     no_change = True
-                    self.feedback.append(
-                        f"No visible screen change after {cmd.as_written}. "
-                        "Verify the target position or try a different control."
-                    )
+                    advice = "Verify the target position or try a different control."
+                    if cmd.verb == "double" and self.cfg.background and self.cfg.app_client:
+                        self._failed_double_at = getattr(self.ring, "changes", None)
+                        advice = (
+                            "Do not double-click more guessed coordinates. Use a named accessibility control "
+                            'or open the containing folder (e.g. open "Desktop" on Mac) and inspect it. '
+                            "If the target is hidden, ask the user to reveal it."
+                        )
+                    self.feedback.append(f"No visible screen change after {cmd.as_written}. {advice}")
             self._last_mutating_cmd = None
         return no_change
 
@@ -2592,6 +2669,8 @@ class Brain:
 
     async def _run(self, task: str) -> RunResult:
         self.task = task
+        self._opened_links.clear()
+        self._last_context_click = None
         start = self.clock.now()
         self._speculate_calls = 0
         if self.tasks.active() is None:
@@ -2743,6 +2822,22 @@ class Brain:
                 result.status = "done"
                 result.summary = self._done_summary or " ".join(self.said[-2:]) or "answered"
                 break
+            drew_only = not self.cfg.guide and not self._refused_turn and self._drew_only()
+            if drew_only and (self._done_summary is not None or self._draw_only_turns >= 1):
+                # Drawings change nothing in the app, so there is nothing to
+                # verify, and another turn only draws more: one "draw
+                # something" request drew 24 shapes over six turns and never
+                # wrote done. One draw-only turn may still be followed by
+                # the action it marked (box the target, then act).
+                result.status = "done"
+                result.summary = self._done_summary or " ".join(self.said[-2:]) or "drew on the screen"
+                self._log("drew_only_done", turn=turn)
+                break
+            if drew_only:
+                self._draw_only_turns += 1
+                self.feedback.append(DREW_ONLY_FEEDBACK)
+            else:
+                self._draw_only_turns = 0
             if self._done_summary is None and self._asked():
                 # The model needs the user (the prompt says: use say). Another
                 # turn would only ask again on the same screen; the user

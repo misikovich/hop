@@ -1,7 +1,7 @@
 """Speech-to-text on this computer: a small catalog of open models, run by
 ONNX Runtime on the CPU through onnx-asr.
 
-Specs: `parakeet:v3`, `canary:180m-flash`, `whisper:small`, `whisper:turbo`.
+Specs: `parakeet:v3`, `canary:180m-flash`, `whisper:small`, `whisper:turbo`, `gigaam:v4-e2e-rnnt`.
 A model is fetched once with `freefall speech-model install <spec>`, pinned to
 one revision and checked against the hashes below. After that nothing leaves
 the machine to transcribe.
@@ -165,6 +165,37 @@ MODELS = {
         },
         "whisper",
         "quantized",
+    ),
+    "gigaam:v4-e2e-rnnt": LocalModel(
+        "gigaam-v4-e2e-rnnt-int8",
+        "istupakov/gigaam-v4-onnx",
+        "ca06ac6f19de8e321a12e6a7804fc0975a04d293",
+        {
+            "LICENSE.txt": ("LICENSE.txt", 1061, "d02ed0afc408cb4ed5eb34b233096ad8c3db8b6751cd9385276a6725dbf92925"),
+            "config.json": ("config.json", 259, "90a6eaf3b2c8de5b64cd42cebd7b7816a0cec6d75cc175b6647b84b1a0649b7d"),
+            "v4_rnnt_e2e_vocab.txt": (
+                "v4_rnnt_e2e_vocab.txt",
+                9982,
+                "4af4f59269ff664ea6a55838b12fa0cb5e07bd5e019202b4d38b3fbc9275e923",
+            ),
+            "v4_rnnt_encoder.int8.onnx": (
+                "v4_rnnt_encoder.int8.onnx",
+                249687548,
+                "b345ead5a2f072d9a1d7f0ced832048add976e6f7c135a27688d6db60221c0d8",
+            ),
+            "v4_rnnt_e2e_decoder.int8.onnx": (
+                "v4_rnnt_e2e_decoder.int8.onnx",
+                2156674,
+                "1009d19ffe876f8fd1d9cf1b40cf6c0b722d717191a4fa7f034a45050698bba2",
+            ),
+            "v4_rnnt_e2e_joint.int8.onnx": (
+                "v4_rnnt_e2e_joint.int8.onnx",
+                704031,
+                "b8a9206d22d64530a1ec8171f5a346da40da12f7af5d3a02d49c6fd0e4b19d03",
+            ),
+        },
+        "gigaam-v4-e2e-rnnt",
+        "int8",
     ),
 }
 DEFAULT = "parakeet:v3"

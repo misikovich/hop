@@ -67,18 +67,22 @@ struct OverlayRootView: View {
 
     var body: some View {
         let pose = model.pose
-        let center = local(pose.tip)
+        let center = local(pose.companionCenter)
         let margin = Theme.Buddy.trailLength
         let onThisScreen = CGRect(origin: .zero, size: size).insetBy(dx: -margin, dy: -margin).contains(center)
         ZStack(alignment: .topLeading) {
             Color.clear
             if !model.ink.isEmpty { InkLayer(inks: model.ink, origin: origin, time: pose.time) }
+            if model.visible {
+                CursorLayer(pose: pose, center: local(pose.tip), state: model.state, micLevel: model.micLevel,
+                            burst: model.burstStart.map { pose.time - $0 },
+                            ripple: model.ripple.map { (local($0.point), pose.time - $0.time) })
+                    .allowsHitTesting(false)
+            }
             if model.visible && onThisScreen {
-                // The idle cursor would otherwise paint over the open command box.
-                if !pose.inCommandBox || model.state != .idle || model.bubble != nil {
-                    CursorLayer(pose: pose, center: center, state: model.state, micLevel: model.micLevel,
-                                burst: model.burstStart.map { pose.time - $0 },
-                                ripple: model.ripple.map { (local($0.point), pose.time - $0.time) })
+                if pose.atCamera, let cloud = pose.cloud {
+                    BuddyView(pose: pose, motion: cloud, state: model.state, micLevel: model.micLevel, burst: model.burstStart.map { pose.time - $0 })
+                        .position(center)
                         .allowsHitTesting(false)
                 }
                 if let b = model.bubble {
@@ -88,7 +92,7 @@ struct OverlayRootView: View {
                     let x = flip ? center.x - gap - w / 2 : center.x + gap + w / 2
                     SpeechBubble(bubble: b, time: pose.time, tailOnLeft: !flip)
                         .frame(width: w, height: h, alignment: flip ? .trailing : .leading)
-                        .position(x: x, y: center.y)
+                        .position(x: x, y: max(h / 2, center.y))
                         .allowsHitTesting(false)
                 }
                 // Pill: centred on the body centre, its centre 22 pt + half height below it.
@@ -255,7 +259,20 @@ public final class OverlayController {
             p.orderOut(nil)
             OwnWindows.set(p.windowNumber, ignoresMouseEvents: false)  // the number may go to another window of ours
         }
-        panels = NSScreen.screens.map { screen in
+        // Quartz positions use the top-left origin, including on secondary displays.
+        // Prefer the laptop camera even when an external screen has the menu bar.
+        let screens = NSScreen.screens
+        let cameraScreen = screens.first {
+            guard let id = $0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID else { return false }
+            return CGDisplayIsBuiltin(id) != 0
+        } ?? screens.first
+        model.cameraAnchor = cameraScreen.map { screen in
+            let top = max(screen.safeAreaInsets.top, screen.frame.maxY - screen.visibleFrame.maxY)
+            let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? CGMainDisplayID()
+            let bounds = CGDisplayBounds(id)
+            return CGPoint(x: bounds.midX, y: bounds.minY + max(24, top) + 34)
+        }
+        panels = screens.map { screen in
             let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? CGMainDisplayID()
             let p = OverlayPanel(screen: screen, displayID: id)
             let b = CGDisplayBounds(id)

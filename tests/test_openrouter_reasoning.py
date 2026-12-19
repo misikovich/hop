@@ -61,6 +61,13 @@ def test_reasoning_off_by_default():
     assert body["max_tokens"] == 600
 
 
+def test_mistral_5_nano_reserves_reasoning_tokens_on_first_request():
+    text, (body,) = run(provider("mistralai/mistral-5-nano"), [sse("done ok")])
+    assert text == "done ok"
+    assert body["reasoning"] == {"effort": "low", "exclude": True}
+    assert body["max_tokens"] == 600 + REASONING_HEADROOM
+
+
 def test_mandatory_reasoning_retries_once_at_low_effort_with_headroom():
     p = provider()
     text, (first, second) = run(p, [httpx.Response(400, json=MANDATORY), sse("click 745 560")])
@@ -90,3 +97,59 @@ def test_a_second_refusal_is_raised_not_looped():
 def test_a_500_mentioning_reasoning_is_not_retried():
     with pytest.raises(ProviderError):
         run(provider(), [httpx.Response(500, json=MANDATORY)])
+
+
+def test_no_provider_routing_by_default():
+    _, (body,) = run(provider("google/gemini-3.1-flash-lite"), [sse("click 1 2")])
+    assert "provider" not in body
+
+
+def test_openrouter_provider_config_pins_the_endpoint(monkeypatch, tmp_path):
+    from freefall.config import load_config
+    from freefall.providers import openrouter
+
+    empty = tmp_path / "config.toml"
+    empty.write_text("")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+    monkeypatch.setenv("FREEFALL_OPENROUTER_PROVIDER", "mistral/eu")
+    p = openrouter.create("mistralai/mistral-5-nano", load_config(path=empty))
+    _, (body,) = run(p, [sse("done ok")])
+    assert body["provider"] == {"order": ["mistral/eu"], "allow_fallbacks": False}
+    assert body["model"] == "mistralai/mistral-5-nano"
+
+
+def test_eu_base_url_from_config_file(monkeypatch, tmp_path):
+    from freefall.config import load_config
+
+    conf = tmp_path / "config.toml"
+    conf.write_text('openrouter_provider = ["mistral/eu"]\n[base_urls]\nopenrouter = "https://eu.openrouter.ai/api/v1"\n')
+    cfg = load_config(path=conf)
+    assert cfg.openrouter_provider == ["mistral/eu"]
+    assert cfg.base_url("openrouter") == "https://eu.openrouter.ai/api/v1"
+    assert cfg.base_url("openai")  # the other vendors keep their defaults
+
+
+def test_openrouter_routes_are_scoped_to_exact_model(tmp_path):
+    from freefall.config import load_config
+    from freefall.providers import openrouter
+
+    conf = tmp_path / "config.toml"
+    conf.write_text('openrouter_provider = ["mistral"]\n[openrouter_model_routes]\n"deepseek/flash" = []\n')
+    cfg = load_config(path=conf)
+    assert openrouter.create("deepseek/flash", cfg).routing == ()
+    assert openrouter.create("mistralai/mistral-5-nano", cfg).routing == ("mistral",)
+
+
+def test_latency_routing_respects_pinned_providers(monkeypatch, tmp_path):
+    from freefall.config import load_config
+    from freefall.providers import openrouter
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test")
+    conf = tmp_path / "config.toml"
+    conf.write_text('openrouter_prefer_latency = true\nopenrouter_provider = ["mistral"]\n'
+                    '[openrouter_model_routes]\n"deepseek/flash" = []\n')
+    cfg = load_config(path=conf)
+    _, (flash,) = run(openrouter.create("deepseek/flash", cfg), [sse("done")])
+    _, (pinned,) = run(openrouter.create("mistralai/nano", cfg), [sse("done")])
+    assert flash["provider"] == {"sort": "latency"}
+    assert pinned["provider"] == {"order": ["mistral"], "allow_fallbacks": False}

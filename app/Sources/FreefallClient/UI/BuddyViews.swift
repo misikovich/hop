@@ -19,27 +19,17 @@ public struct DropShape: Shape {
     }
 }
 
-extension BuddyState {
-    var showsCloud: Bool { self == .listening || self == .thinking }
-}
-
-/// The center of the disk is the action point, even during breathing and flight.
+/// Hop is the only companion in previews and on the desktop.
 public struct BuddyView: View {
     public let state: BuddyState
     public var micLevel: Double
     public var time: Double
     public var breath: Double
     public var burst: Double?
-    private let cloud: CloudMotion?
+    fileprivate var motion: CloudMotion?
+    private var size: CGFloat = 36
 
     public init(state: BuddyState, micLevel: Double = 0, time: Double = 0, breath: Double = 0, burst: Double? = nil) {
-        // Standalone previews have no pointer or active flight.
-        let cloud = state.showsCloud ? CloudMotion(age: time + 1, pointer: .zero, reduce: Theme.Motion.reduce) : nil
-        self.init(state: state, micLevel: micLevel, time: time, breath: breath, burst: burst, cloud: cloud)
-    }
-
-    fileprivate init(state: BuddyState, micLevel: Double, time: Double, breath: Double, burst: Double?, cloud: CloudMotion?) {
-        self.cloud = cloud
         self.state = state
         self.micLevel = micLevel
         self.time = time
@@ -47,75 +37,30 @@ public struct BuddyView: View {
         self.burst = burst
     }
 
-    @ViewBuilder public var body: some View {
-        if let cloud {
-            CloudBuddy(size: 36, motion: cloud, voice: state == .listening ? micLevel : 0)
-        } else {
-            disk
-        }
+    init(pose: BuddyModel.Pose, motion: CloudMotion, state: BuddyState, micLevel: Double, burst: Double?) {
+        self.init(state: state, micLevel: micLevel, time: pose.time, breath: pose.breath, burst: burst)
+        self.motion = motion
+        if pose.atCamera { size = 44 }
     }
 
-    private var disk: some View {
+    public var body: some View {
         let reduce = Theme.Motion.reduce
-        let contrast = Theme.Accessibility.increaseContrast
-        let diameter = Theme.Buddy.diameter
-        return ZStack {
-            if state == .listening {
-                Circle().fill(state.dot.opacity(0.12 + micLevel * 0.12))
-                    .overlay(Circle().stroke(state.dot.opacity(0.4), lineWidth: 1))
-                    .scaleEffect(reduce ? 1.35 : 1.18 + 0.78 * micLevel)
-            }
+        ZStack {
             if let b = burst, (0..<0.6).contains(b), !reduce {
                 Circle().stroke(Theme.Palette.landed, lineWidth: 1)
-                    .scaleEffect(1 + 1.4 * (1 - pow(1 - b / 0.6, 3)))
+                    .frame(width: 36, height: 36)
+                    .scaleEffect(1 + 0.7 * (1 - pow(1 - b / 0.6, 3)))
                     .opacity(0.65 * (1 - b / 0.6))
             }
-            Circle()
-                .fill(Theme.Gradient.body(for: state))
-                .overlay(Circle().strokeBorder(.white, lineWidth: contrast ? 2 : 1.5))
-                .overlay(Circle().stroke(.black.opacity(contrast ? 0.8 : 0.16), lineWidth: contrast ? 1.5 : 0.5))
-                .compositingGroup()
-                .shadow(color: .black.opacity(0.22), radius: 1, y: 1)
-                .shadow(color: .black.opacity(0.18), radius: 4, y: 2)
-            glyph
-                .foregroundStyle(.white)
-                .id(state == .working ? .idle : state)
-                .transition(reduce ? .opacity : .scale(scale: 0.25).combined(with: .opacity))
+            CloudBuddy(size: size, motion: motion ?? CloudMotion(age: time + 1, pointer: .zero, reduce: reduce),
+                       voice: state == .listening ? micLevel : 0)
         }
-        .frame(width: diameter, height: diameter)
         .scaleEffect(1 + (reduce ? 0 : 0.035 * breath))
-        .frame(width: Theme.Buddy.size, height: Theme.Buddy.size)
-        .animation(.easeOut(duration: Theme.Duration.fast), value: state)
         .accessibilityHidden(true)
-    }
-
-    @ViewBuilder private var glyph: some View {
-        switch state {
-        case .paused, .waiting:
-            Image(systemName: "pause.fill").font(.system(size: 8, weight: .bold))
-        case .error:
-            Image(systemName: "exclamationmark").font(.system(size: 10, weight: .black))
-        case .done:
-            Image(systemName: "checkmark").font(.system(size: 9, weight: .black))
-        case .listening:
-            HStack(spacing: 1.5) {
-                ForEach(0..<3) { i in
-                    Capsule().frame(width: 1.7, height: (i == 1 ? 5 : 3) + micLevel * (i == 1 ? 5 : 3))
-                }
-            }
-        case .thinking:
-            Circle().trim(from: 0, to: 0.68)
-                .stroke(style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
-                .frame(width: 8, height: 8)
-                .rotationEffect(.degrees(Theme.Motion.reduce ? 0 : 360 * time.truncatingRemainder(dividingBy: 1)))
-        case .idle, .working:
-            Circle().frame(width: 5, height: 5)
-        }
     }
 }
 
-/// Shared by the live overlay and the offscreen renderer. Only the disk stretches,
-/// so the point of contact and the surrounding controls never shift with it.
+/// Shared by the live overlay and the offscreen renderer.
 struct CursorLayer: View {
     let pose: BuddyModel.Pose
     let center: CGPoint
@@ -126,7 +71,7 @@ struct CursorLayer: View {
 
     var body: some View {
         let reduce = Theme.Motion.reduce
-        let stretch = reduce || pose.cloud != nil ? 1 : pose.scale
+        let stretch = reduce ? 1 : pose.scale
         let angle = stretch == 1 ? 0 : pose.tilt
         ZStack {
             if !reduce, !pose.trail.isEmpty {
@@ -134,19 +79,28 @@ struct CursorLayer: View {
             }
             if !reduce, let ripple {
                 let k = min(1, max(0, ripple.age / 0.6))
-                Circle().stroke(Theme.Palette.canopy, lineWidth: 1.5)
+                Circle().stroke(Theme.Palette.cloudAccent, lineWidth: 1.5)
                     .frame(width: Theme.Buddy.diameter, height: Theme.Buddy.diameter)
                     .scaleEffect(1 + 1.35 * (1 - pow(1 - k, 3)))
                     .opacity(0.6 * (1 - k) * (1 - k))
                     .position(ripple.point)
             }
-            BuddyView(state: state, micLevel: micLevel, time: pose.time, breath: pose.breath, burst: burst, cloud: pose.cloud)
-                // Rotate into the travel axis and back to keep symbols upright.
-                .rotationEffect(.degrees(-angle))
-                .scaleEffect(x: stretch, y: 1 / stretch)
-                .rotationEffect(.degrees(angle))
-                .scaleEffect(reduce ? 1 : landingScale)
-                .position(x: center.x + pose.shake, y: center.y)
+            if pose.pointing {
+                // A hollow sight keeps the exact target visible.
+                Circle().stroke(Theme.Palette.cloudAccent, lineWidth: 2)
+                    .background(Circle().stroke(.white, lineWidth: 4))
+                    .frame(width: 10, height: 10)
+                    .shadow(color: .black.opacity(0.3), radius: 1, y: 1)
+                    .position(center)
+            }
+            if !pose.atCamera, let cloud = pose.cloud {
+                BuddyView(pose: pose, motion: cloud, state: state, micLevel: micLevel, burst: burst)
+                    .rotationEffect(.degrees(-angle))
+                    .scaleEffect(x: stretch, y: 1 / stretch)
+                    .rotationEffect(.degrees(angle))
+                    .scaleEffect(reduce ? 1 : landingScale)
+                    .position(x: center.x + pose.shake, y: center.y + pose.cloudOffset)
+            }
         }
     }
 
@@ -175,7 +129,7 @@ struct CursorLayer: View {
             var ribbon = Path()
             ribbon.addLines(left + right.reversed())
             ribbon.closeSubpath()
-            let fade = Gradient(colors: [Theme.Palette.canopy.opacity(head.alpha), Theme.Palette.canopy.opacity(0)])
+            let fade = Gradient(colors: [Theme.Palette.cloudAccent.opacity(head.alpha), Theme.Palette.cloudAccent.opacity(0)])
             context.fill(ribbon, with: .linearGradient(fade, startPoint: head.point, endPoint: tail.point))
         }
     }

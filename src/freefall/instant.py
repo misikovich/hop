@@ -179,8 +179,8 @@ class InstantError(ValueError):
 
 @dataclass(frozen=True)
 class Intent:
-    kind: str  # open | scroll | press | click | type | repeat
-    text: str = ""  # open: the name; type: the text
+    kind: str  # open | scroll | press | click | type | repeat | say
+    text: str = ""  # open: the name; type or say: the text
     keys: tuple[str, ...] = ()
     dx: int = 0
     dy: int = 0
@@ -218,6 +218,13 @@ def match(
     """
     if not isinstance(text, str) or "\n" in text.strip() or len(text) > MAX_TYPE_CHARS + 16:
         return None
+    # A complaint about duplicate tabs is not an instruction to open or
+    # close them. Only match a standalone report, never a follow-up command.
+    report = re.sub(r"^(?:(?:hop|хоп)\b[\s.,!—-]*)+", "", text.strip(), flags=re.I).rstrip(" .!").lower()
+    if re.fullmatch(r"you (?:just )?opened (?:\d+|too many|multiple) (?:[\w.-]+ )?(?:tabs|windows|youtubes)", report):
+        return Intent("say", text="Sorry about the duplicates. What would you like me to do with them?")
+    if re.fullmatch(r"ты открыл[аи]? (?:\d+|слишком много|несколько) (?:[\w.-]+ )?(?:вкладок|вкладки|окон|ютубов|ютуба)", report):
+        return Intent("say", text="Извини за дубликаты. Что сделать с лишними вкладками?")
     # Do this before stripping sentence punctuation: a final dot or ! may
     # belong to the address. Keep multi-part requests on the planner path.
     request = _POLITE.sub("", text.strip())
@@ -397,6 +404,8 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
         pointer = None
     x, y = pointer if pointer is not None else (width // 2, height // 2)
     k = intent.kind
+    if k == "say":
+        return ["say " + quote(intent.text)]
     if k == "scroll":
         dy = intent.dy
         if intent.pages:

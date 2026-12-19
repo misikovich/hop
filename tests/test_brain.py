@@ -368,6 +368,45 @@ def test_saying_while_drawing_is_not_a_question():
     assert result.status == "done" and result.turns == 2
 
 
+def test_drawing_on_and_on_ends_after_two_draw_only_turns():
+    """A "draw something" request drew 24 overlay shapes over six turns and
+    never wrote done. One draw-only turn gets a nudge, a second ends the run."""
+    from freefall.brain.loop import DREW_ONLY_FEEDBACK
+
+    turn = 'circle 40 18 12\narrow 10 10 30 30 "here"\nlabel 50 50 "hi"\n'
+    brain, provider, _, _ = make(turn, max_turns=6, dry_run=False, app_response_timeout_s=0.01)
+    result = asyncio.run(brain.run("draw something on the screen"))
+    assert result.status == "done" and result.turns == 2
+    assert len(provider.calls) == 2
+    assert DREW_ONLY_FEEDBACK in provider.calls[1]["messages"][-1].content
+
+
+def test_done_with_a_drawing_needs_no_screen_change():
+    # Drawings change nothing in the app: the verifier has nothing to check.
+    brain, provider, _, _ = make(
+        'circle 40 18 12\ndone "drew a circle"\n',
+        decider=FakeDecider({"risk": 0, "step_done": 0.1}),
+        max_turns=6,
+        dry_run=False,
+        app_response_timeout_s=0.01,
+    )
+    result = asyncio.run(brain.run("draw a circle"))
+    assert result.status == "done" and result.turns == 1 and result.summary == "drew a circle"
+
+
+def test_marking_a_target_then_acting_next_turn_still_acts():
+    brain, provider, backend, _ = make(
+        ['box 10 10 20 20 "Send"\n', "click 15 15\n", 'done "sent"\n'],
+        max_turns=6,
+        dry_run=False,
+        app_response_timeout_s=0.01,
+        early_done_threshold=None,
+    )
+    result = asyncio.run(brain.run("press send"))
+    assert len(clicks(backend)) == 1
+    assert result.status == "done" and result.turns == 3
+
+
 def test_a_question_after_some_work_still_hands_over():
     scripts = ["click 10 10\n", 'note "two results"\nsay "Which of the two results do you want?"\n']
     brain, provider, _, _ = make(
@@ -555,3 +594,68 @@ def test_a_change_stamped_with_the_dispatch_time_still_counts_as_a_change():
     _screen_moves_after_each_action(brain)
     result = asyncio.run(brain.run("submit the form"))
     assert result.status == "done" and result.turns == 1 and len(provider.calls) == 1
+
+
+def test_background_double_clicks_wait_for_new_evidence():
+    brain, provider, backend, _ = _live(
+        ["double 90 90\ndouble 200 200\n", "double 300 300\n", 'say "Please reveal the file?"\n'],
+        background=True, app_client=True, early_done_threshold=None,
+    )
+    asyncio.run(brain.run("open a desktop picture"))
+    assert _clicks(backend) == 2  # one double click
+    assert "Do not double-click more guessed coordinates" in provider.calls[1]["messages"][1].content
+    assert "Double-click skipped" in provider.calls[2]["messages"][1].content
+
+
+def test_background_url_opens_once_even_as_frames_change():
+    pair = 'open "Safari"\nopen "https://example.com"\n'
+    brain, provider, _, _ = _live(
+        [pair, pair, pair, pair, pair + "wait 3000\n", 'done "opened"\n'],
+        background=True, app_client=True, early_done_threshold=None, verify_done=False,
+    )
+    _screen_moves_after_each_action(brain)
+    with patch.object(brain.executor, "execute", wraps=brain.executor.execute) as execute:
+        result = asyncio.run(brain.run("open example.com in Safari"))
+    urls = [call.args[0].args["text"] for call in execute.call_args_list if call.args[0].verb == "open"]
+    assert urls.count("https://example.com") == 1
+    assert "browser accepted the link" in provider.calls[1]["messages"][1].content
+    assert result.status == "done"
+
+
+def test_background_duplicate_in_one_reply_skips_dependent_input_but_allows_other_links():
+    brain, _, backend, _ = _live(
+        ['open "https://example.com"\nopen "https://EXAMPLE.com:443/"\ntype "wrong field"\n',
+         'open "https://example.com/watch?v=2"\ndone "ok"\n'],
+        background=True, early_done_threshold=None, verify_done=False,
+    )
+    with patch.object(brain.executor, "execute", wraps=brain.executor.execute) as execute:
+        asyncio.run(brain.run("open two different links"))
+    assert [c.args[0].verb for c in execute.call_args_list] == ["open", "open", "done"]
+    assert not backend.posted
+
+
+def test_background_context_click_does_not_loop_through_wait_and_inspect():
+    brain, provider, backend, _ = _live(
+        ["click 75 169 right\nwait 1\n", "rightclick 75 169\nwait 1\ninspect 0 125 250 375\n",
+         'say "Which tabs should I close?"\n'],
+        background=True, early_done_threshold=None,
+    )
+    _screen_moves_after_each_action(brain)
+    result = asyncio.run(brain.run("You opened too many tabs"))
+    assert _clicks(backend) == 1
+    assert "Already right-clicked" in provider.calls[2]["messages"][1].content
+    assert result.status == "asked"
+
+
+def test_background_failed_url_open_is_not_remembered_as_success():
+    from freefall.act.executor import ExecResult
+
+    brain, _, _, _ = _live('open "https://example.com/"\n', background=True)
+
+    async def fail(cmd, frame):
+        return ExecResult(cmd, error="open_failed")
+
+    brain.executor.execute = fail
+    result = asyncio.run(brain.run("open example.com"))
+    assert result.status == "stopped"
+    assert not brain._opened_links

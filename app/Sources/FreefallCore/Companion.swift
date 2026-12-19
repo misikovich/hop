@@ -28,6 +28,10 @@ public struct CompanionSettings: Codable, Equatable, Sendable {
     /// Set once the ⌃Space clash was handled on this Mac, so a user who then
     /// picks ⌃Space on purpose keeps it (with the note in Settings).
     public static let talkMovedKey = "talkMovedOffControlSpace"
+    /// Builds before this key set `talkMovedKey` for a never-saved default
+    /// without saving the move: the next launch read ⌃Space again and kept
+    /// it, and a later save stored it. Such a ⌃Space is moved once more.
+    static let talkRepairedKey = "talkMoveRepaired"
 
     /// The settings for this Mac. When macOS switches the input source on
     /// ⌃Space here (`SystemShortcuts.holds`), a talk shortcut of ⌃Space, the
@@ -36,15 +40,19 @@ public struct CompanionSettings: Codable, Equatable, Sendable {
     public static func load(from d: UserDefaults, symbolicHotKeys: [String: Any]?,
                             keyboardSources: Int) -> (settings: CompanionSettings, moved: Bool) {
         var s = load(from: d)
-        guard !d.bool(forKey: talkMovedKey), s.talk == Shortcut.defaultTalk,
+        let repairing = d.bool(forKey: talkMovedKey) && !d.bool(forKey: talkRepairedKey)
+        d.set(true, forKey: talkRepairedKey)
+        guard !d.bool(forKey: talkMovedKey) || repairing, s.talk == Shortcut.defaultTalk,
               SystemShortcuts.holds(s.talk, symbolicHotKeys: symbolicHotKeys, keyboardSources: keyboardSources)
         else { return (s, false) }
-        let stored = d.data(forKey: defaultsKey) != nil
         s.talk = SystemShortcuts.fallbackTalk
         if s.stop == s.talk { s.stop = nil }
-        if stored { s.save(to: d) }
+        // A default never saved follows this Mac at every launch: nothing to
+        // remember, so a later save stores ⌃⇧Space, not ⌃Space.
+        guard d.data(forKey: defaultsKey) != nil else { return (s, false) }
+        s.save(to: d)
         d.set(true, forKey: talkMovedKey)
-        return (s, stored)
+        return (s, true)
     }
 
     public func save(to d: UserDefaults) {

@@ -64,15 +64,36 @@ import Testing
         #expect(model.pose.cloud == nil)
     }
 
-    @Test func aPointOrConfirmationKeepsThePreciseHotspot() {
+    @Test func hopStaysBelowTheCameraThroughErrorsAndActions() {
+        let model = BuddyModel()
+        let anchor = CGPoint(x: -840, y: 72)
+        let target = CGPoint(x: 420, y: 500)
+        model.cameraAnchor = anchor
+        model.followPointer = false
+        model.set(state: .listening)
+        model.advance(pointer: target)
+        #expect(model.pose.atCamera && model.pose.tip == anchor && model.pose.cloud != nil)
+        model.set(state: .thinking)
+        model.advance(pointer: .zero)
+        #expect(model.pose.tip == anchor)
+        model.showError("Permission required")
+        model.advance(pointer: target)
+        #expect(model.pose.companionCenter == anchor)
+        model.preview(to: target)
+        model.advance(pointer: .zero, now: BuddyModel.now + 2)
+        #expect(model.pose.companionCenter == anchor && model.pose.tip == target && model.pose.pointing)
+    }
+
+    @Test func hopStaysAboveThePreciseHotspotDuringPreviewAndConfirmation() {
         let model = BuddyModel()
         let target = CGPoint(x: 400, y: 140)
         model.set(state: .thinking)
         model.preview(to: target)
         model.advance(pointer: .zero, now: BuddyModel.now + 2)
-        #expect(model.pose.tip == target && model.pose.cloud == nil)
+        #expect(model.pose.tip == target && model.pose.pointing)
+        #expect(model.pose.cloud != nil && model.pose.cloudOffset < 0)
         model.requestConfirm(id: "a", summary: "Press Search", countdown: 10)
         model.advance(pointer: .zero, now: BuddyModel.now + 3)
-        #expect(model.confirm != nil && model.pose.cloud == nil)
+        #expect(model.confirm != nil && model.pose.cloud != nil)
     }
 }

@@ -134,6 +134,8 @@ def test_once_per_turn_a_later_turn_may_retry_too():
 
 
 def test_next_steps_by_cause():
+    regional = ProviderError("HTTP 403 from eu.openrouter.ai: Regional routing requires a Business or Enterprise plan.")
+    assert next_step(regional) == "Use standard routing or upgrade your OpenRouter plan for regional routing."
     assert next_step(ProviderError("x", status=403)).startswith("Re-enter the key")
     assert next_step(ProviderError("x", status=429)) == "Wait a minute or pick another model."
     assert next_step(ProviderError("HTTP 500 from x: boom")) == "Try again in a minute or pick another model."

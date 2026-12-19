@@ -106,6 +106,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         watchWakeAvailability()
         state.shortcutsChanged = { [weak self] in self?.registerShortcuts() }
         registerShortcuts()
+        // Explicit repair launch after replacing a locally signed build.
+        // Only macOS can grant these permissions.
+        if CommandLine.arguments.contains("--request-permissions") {
+            if !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess() }
+            if !AXPermission.trusted { _ = AXPermission.check(prompt: true) }
+        }
         state.recordStatus()  // what `freefall-client doctor` reports for this app, not for a terminal
         // Look for a signed-in Codex CLI up front, so a user on the Demo model
         // or without a key is offered the ChatGPT plan without opening Settings.
@@ -345,25 +351,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         SecureFieldMask.restoreManualAccessibility()  // Electron apps and browsers go back as they were
     }
 
-    /// "Screen → OpenAI" next to the icon while frames stream, with the full
-    /// sentence as tooltip and accessibility label; the bare icon otherwise.
+    /// The bare icon, always: no text in the menu bar, so the item never
+    /// changes width, pushes other icons around or moves an open popover.
+    /// The icon shows activity; the full sentence (what is sent, to whom) is
+    /// the tooltip and accessibility label, and the popover's first line.
     func refreshIndicator() {
         guard let item = statusItem, let b = item.button else { return }
         let activity = state.menuBarActivity
-        b.image = StatusIcon.image(running: activity.isActive)
+        if state.wakeStatus == .armed && !activity.isActive {
+            b.image = NSImage(systemSymbolName: "waveform", accessibilityDescription: "Listening for the wake phrase")
+        } else {
+            b.image = StatusIcon.image(running: activity.isActive)
+        }
+        item.length = NSStatusItem.squareLength
+        b.title = ""
+        b.imagePosition = .imageOnly
         let label = activity.displayLabel
         let word = label == .idle ? "" : ", \(label.word)"
         if state.status == .connected {
-            item.length = NSStatusItem.variableLength
-            b.imagePosition = .imageLeading
-            b.title = " " + state.menuBarTitle
             let wake = state.wakeStatus == .armed ? " Listening locally for “\(state.wakePhrase)”." : ""
             b.toolTip = "\(state.sendingText).\(wake) Hold \(state.companion.talk.display) to talk."
             b.setAccessibilityLabel("Freefall\(word). \(state.sendingText)\(wake)")
         } else {
-            item.length = NSStatusItem.squareLength
-            b.title = ""
-            b.imagePosition = .imageOnly
             b.toolTip = "Freefall: hold \(state.companion.talk.display) to talk. Not sending anything."
             b.setAccessibilityLabel("Freefall\(word)")
         }

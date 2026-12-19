@@ -1,4 +1,5 @@
 import Foundation
+import FreefallCore
 
 /// One input stream, two consumers. Only .audio is eligible for push to talk.
 /// Timings use PCM blocks, never wall time or the speed of the computer.
@@ -107,6 +108,24 @@ final class WakeGate {
         } else if elapsed >= 30000 {
             reset()
             emit(.tooLong)
+        }
+    }
+}
+
+/// `SpeechEndpoint` for one click-to-talk turn. Fed from the microphone's
+/// thread (and its final flush on stop); answers once, with the reason.
+final class TalkEndpoint: @unchecked Sendable {
+    private let lock = NSLock()
+    private var endpoint = SpeechEndpoint()
+    private var done = false
+
+    func feed(_ pcm: Data) -> SpeechEndpoint.Verdict? {
+        lock.withLock {
+            guard !done else { return nil }
+            let verdict = endpoint.feed(pcm)
+            guard verdict != .listening else { return nil }
+            done = true
+            return verdict
         }
     }
 }
