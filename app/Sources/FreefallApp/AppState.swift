@@ -179,7 +179,6 @@ final class AppState: ObservableObject {
         set { defaults.set(newValue, forKey: "providerPickedForMe") }
     }
     var pickingFirstModel = false
-    @Published var driveConsent: Bool { didSet { defaults.set(driveConsent, forKey: "driveConsent"); if !driveConsent && mode == .drive { mode = .background } } }
     /// Ask before sending, deleting, paying or entering credentials (default
     /// on). Off: Freefall asks only before quitting an app or closing a window
     /// or tab. Sent to the brain in session.create.
@@ -197,7 +196,6 @@ final class AppState: ObservableObject {
     }
     @Published var showBuddy: Bool { didSet { defaults.set(showBuddy, forKey: "showBuddy"); overlay.model.visible = showBuddy } }
     @Published var followCursor: Bool { didSet { defaults.set(followCursor, forKey: "followCursor"); overlay.model.followPointer = followCursor } }
-    @Published var speed: Double { didSet { defaults.set(speed, forKey: "speed") } }
     @Published var letModelSeeFreefall: Bool {
         didSet {
             defaults.set(letModelSeeFreefall, forKey: "seeFreefall")
@@ -269,13 +267,6 @@ final class AppState: ObservableObject {
     @Published var voiceLocal: Bool { didSet { defaults.set(voiceLocal, forKey: "voiceLocal") } }
     /// Spoken language, ISO 639-1 ("" = detect).
     @Published var voiceLanguage: String { didSet { defaults.set(voiceLanguage, forKey: "voiceLanguage") } }
-    /// How much pointer motion counts as "you took control" in Drive and Dry-run.
-    @Published var pointerTolerance: PointerTolerance {
-        didSet {
-            defaults.set(pointerTolerance.rawValue, forKey: "pointerTolerance")
-            if pointerTolerance != oldValue, session != nil { connect() }  // the input tap reads it at session start
-        }
-    }
 
     // Spoken replies (Settings > Voice). Applied to the next session.
     @Published var voiceOn: Bool { didSet { defaults.set(voiceOn, forKey: "voiceOn"); speechChanged() } }
@@ -553,13 +544,11 @@ final class AppState: ObservableObject {
             d.set(first.model, forKey: "model")
             d.set(true, forKey: "providerPickedForMe")
         }
-        driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
         let storedCountdown = d.object(forKey: "countdown") as? Int ?? 10
         countdown = min(10, max(1, storedCountdown))
         showBuddy = d.object(forKey: "showBuddy") as? Bool ?? true
         followCursor = d.object(forKey: "followCursor") as? Bool ?? false
-        speed = d.object(forKey: "speed") as? Double ?? 0.5
         letModelSeeFreefall = d.bool(forKey: "seeFreefall")
         drawingOn = d.object(forKey: "drawingOn") as? Bool ?? true
         drawingsVisible = d.object(forKey: "drawingsVisible") as? Bool ?? true
@@ -584,7 +573,6 @@ final class AppState: ObservableObject {
         voiceEngine = SpeechSettings.Engine(rawValue: d.string(forKey: "voiceEngine") ?? "") ?? .system  // cloud is opt-in
         voiceName = d.string(forKey: "voiceName") ?? ""
         voiceRate = d.object(forKey: "voiceRate") as? Double ?? 0.5
-        pointerTolerance = PointerTolerance(rawValue: d.string(forKey: "pointerTolerance") ?? "") ?? .standard
         tasks = HistoryStore.load()
         // Before the set existed a plain flag was stored. An old `true`
         // counts as accepted for the current recipients (Live off): turning
@@ -670,7 +658,7 @@ final class AppState: ObservableObject {
     /// safety check), and whoever the connected brain reported it uses.
     func recipients(includeLive: Bool) -> [String] {
         Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
-                              openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
+                              openAIKey: keyIsSaved("OPENAI_API_KEY"), localBaseURL: localBaseURL,
                               voiceLocal: voiceStaysLocal, decider: deciderSpec,
                               brainSpecs: brainReportsSpecs,
                               baseURL: { self.brainBaseURL(vendor: $0) })
@@ -690,9 +678,17 @@ final class AppState: ObservableObject {
         return Disclosure.deciderSpec(env: ProcessInfo.processInfo.environment, configText: brainConfigText)
     }
 
+    private var configCache: (mtime: Date?, size: Int?, text: String?)?
+
     var brainConfigText: String? {
         let config = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/hop/config.toml")
-        return try? String(contentsOf: config, encoding: .utf8)
+        let attrs = try? FileManager.default.attributesOfItem(atPath: config.path)
+        let mtime = attrs?[.modificationDate] as? Date
+        let size = (attrs?[.size] as? NSNumber)?.intValue
+        if let c = configCache, c.mtime == mtime, c.size == size { return c.text }
+        let text = attrs == nil ? nil : (try? String(contentsOf: config, encoding: .utf8))
+        configCache = (mtime, size, text)
+        return text
     }
 
     /// A vendor's custom base URL as the brain will read it (environment, then
@@ -700,11 +696,6 @@ final class AppState: ObservableObject {
     /// check sends the key there, as the brain will.
     func brainBaseURL(vendor: String) -> String? {
         Disclosure.baseURL(vendor: vendor, env: ProcessInfo.processInfo.environment, configText: brainConfigText)
-    }
-
-    /// Who receives per-app notes (the planner only), named like the disclosure.
-    var notesRecipient: String? {
-        Disclosure.notesRecipient(provider: provider, model: model, localBaseURL: localBaseURL)
     }
 
     var disclosureText: String {
@@ -760,7 +751,7 @@ final class AppState: ObservableObject {
 
     /// What the session gets: Demo forces dry run whatever the mode switch says.
     var effectiveMode: InputMode {
-        BrainLaunch.effectiveMode(requested: forcedMode ?? mode, provider: provider, driveConsent: driveConsent)
+        BrainLaunch.effectiveMode(requested: forcedMode ?? mode, provider: provider)
     }
 
     /// Keychain accounts handed to the brain we start, as environment variables
@@ -776,7 +767,7 @@ final class AppState: ObservableObject {
     var externalBrainNote: String {
         let account = BrainLaunch.provider(named: provider).keyAccount
         return BrainLaunch.externalBrainNote(brainURL: brainURL, provider: provider,
-                                             keySaved: account.map { KeychainStore.has(account: $0) } ?? false)
+                                             keySaved: account.map { keyIsSaved($0) } ?? false)
     }
 
     /// Checks this app's own permissions for a request, records what it found
@@ -810,7 +801,7 @@ final class AppState: ObservableObject {
     /// Plain-words check before a real run: does the picked provider have a key?
     var missingKey: String? {
         let p = BrainLaunch.provider(named: provider)
-        guard let account = p.keyAccount, !KeychainStore.has(account: account) else { return nil }
+        guard let account = p.keyAccount, !keyIsSaved(account) else { return nil }
         return "\(p.name) needs a key. Paste it in Settings > Models."
     }
 
@@ -1039,13 +1030,11 @@ final class AppState: ObservableObject {
             cfg.brainURL = url
         }
         cfg.mode = effectiveMode
-        cfg.driveConsent = driveConsent
         cfg.captureMode = captureMode
         cfg.targetApp = captureMode == .app ? sharedApp : nil  // Private mode: input and capture stay in that app
         cfg.confirmations = confirmRisky
         cfg.confirmCountdown = Double(countdown)
         cfg.captureEnabled = disclosureAccepted
-        cfg.pointerTolerance = pointerTolerance
         cfg.capture.includeOwnWindows = letModelSeeFreefall
         overlay.setVisibleToCapture(letModelSeeFreefall)
         cfg.drawingsVisible = drawingsVisible
@@ -1877,7 +1866,14 @@ extension Step {
 enum HistoryStore {
     /// Off for `--self-test`: its dry run never reads or joins the user's history.
     static var enabled = true
+    static var urlOverride: URL?
+    private static let saveQueue = DispatchQueue(label: "ai.hop.history.save", qos: .utility)
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var pending: (tasks: [TaskRecord], session: String?, url: URL)?
+    nonisolated(unsafe) private static var saveWork: DispatchWorkItem?
+
     static var url: URL {
+        if let urlOverride { return urlOverride }
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Hop")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("history.json")
@@ -1888,7 +1884,29 @@ enum HistoryStore {
     }
     static func save(_ t: [TaskRecord], session: String?) {
         guard enabled else { return }
-        if let d = try? JSONEncoder().encode(TaskBook.retainingHistory(t, session: session)) { try? d.write(to: url, options: .atomic) }
+        let targetURL = url
+        lock.lock()
+        pending = (t, session, targetURL)
+        saveWork?.cancel()
+        let work = DispatchWorkItem { flushPending() }
+        saveWork = work
+        lock.unlock()
+        saveQueue.asyncAfter(deadline: .now() + 0.25, execute: work)
+    }
+    static func flush() {
+        saveQueue.sync { flushPending() }
+    }
+    private static func flushPending() {
+        lock.lock()
+        let item = pending
+        pending = nil
+        saveWork?.cancel()
+        saveWork = nil
+        lock.unlock()
+        guard let item else { return }
+        if let d = try? JSONEncoder().encode(TaskBook.retainingHistory(item.tasks, session: item.session)) {
+            try? d.write(to: item.url, options: .atomic)
+        }
     }
 }
 

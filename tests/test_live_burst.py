@@ -15,7 +15,7 @@ from PIL import Image
 from freefall.capture.ring import FrameRing
 from freefall.live import Resolver
 from freefall.live.agent import LiveAgent
-from freefall.live.fake import FakeLiveBackend
+from live_stub import FakeLiveBackend
 from freefall.live.gemini import GeminiLiveBackend
 from freefall.live.openai import OpenAIRealtimeBackend
 from freefall.types import Frame

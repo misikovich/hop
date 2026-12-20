@@ -5,4 +5,4 @@ import SwiftUI
 /// plugin (SwiftUIMacros) ships with Xcode but not with the Command Line
 /// Tools, so `swift build` with the Tools alone fails (#386). A type name
 /// never resolves to a macro, so `@ViewState` always uses the wrapper type.
-typealias ViewState<Value> = State<Value>
+public typealias ViewState<Value> = State<Value>

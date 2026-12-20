@@ -259,6 +259,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         state.session?.close()
         state.cancelChatGPTSignIn?()  // a `codex login` still waiting stops with the app
         state.brain.stop()  // only stops a brain this app started
+        HistoryStore.flush()
         SecureFieldMask.restoreManualAccessibility()  // Electron apps and browsers go back as they were
     }
 
@@ -485,11 +486,7 @@ final class Hotkey {
 
 let argv = CommandLine.arguments
 let app = NSApplication.shared
-if let i = argv.firstIndex(of: "--render-onboarding"), i + 1 < argv.count {
-    exit(MainActor.assumeIsolated { OnboardingRender.run(to: argv[i + 1]) } ? 0 : 1)
-} else if let i = argv.firstIndex(of: "--shot"), i + 1 < argv.count {
-    Shots.run(name: argv[i + 1], argv: argv)
-} else if let i = argv.firstIndex(of: "--self-test"), i + 1 < argv.count {
+if let i = argv.firstIndex(of: "--self-test"), i + 1 < argv.count {
     SelfTest.run(outDir: argv[i + 1])
 } else {
     HopMigration.run()  // before AppState reads settings, keys or folders

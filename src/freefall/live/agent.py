@@ -17,7 +17,6 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-import sys
 import time
 from dataclasses import dataclass, field
 from io import BytesIO
@@ -30,17 +29,17 @@ from ..audio.utterance import is_stop
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
 from ..types import Frame, ToolSpec
-from .base import PER_MINUTE, LiveBackend, LiveEvent, Usage
+from .base import LiveBackend, LiveEvent, Usage
 from .resolve import Found, Resolver
 
-LIVE_PROMPT = f"""You are Freefall, a voice and screen assistant on the user's {"Windows PC" if sys.platform == "win32" else "Mac"}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
+LIVE_PROMPT = """You are Hop, a voice and screen assistant on the user's Mac. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
 
 Act with tools as soon as the request is clear, even mid-sentence; harmless steps need no permission. Keep spoken replies to a few words and never read out coordinates.
 
 Tools:
 - act(lines): run Freefall command lines in order, one per item:
     click @"target"    double @"target"    move @"target"    scroll @"target" 0 5
-    type "text"        press enter         press {"ctrl" if sys.platform == "win32" else "cmd"}+a       wait 300
+    type "text"        press enter         press cmd+a       wait 300
   @"target" is a short description of a visible element ("search field", "Search button", "second result"); Freefall locates it. A ref from find (@t1) also works. Never write pixel coordinates.
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
 - find(target): check whether an element exists and where; returns a ref like t1.
@@ -826,7 +825,6 @@ class LiveAgent:
             "audio_s": round(m.audio_s, 1),
             "tool_calls": len(m.tool_calls),
             "usage": json.loads(json.dumps(m.usage.__dict__)),
-            "cost_usd": round(m.usage.cost(self.backend.model) + mins * PER_MINUTE.get(self.backend.model, 0.0), 5),
             "resolver": dict(self.resolver.stats),
             "decisions": m.decisions,
             "interrupts": m.interrupts,

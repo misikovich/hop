@@ -37,57 +37,16 @@ final class FakeInputs: AudioInputListing {
 /// Copy, Insert, launch at login and the microphone choice, all through
 /// fakes: no pasteboard, login item, microphone or posted events.
 @Suite struct CompanionClientTests {
-    @Test func privateModeInsertRule() {
-        // Whole screen: no restriction.
-        #expect(ClientSession.insertRefusal(mode: .drive, targetApp: nil, targetFrontmost: false) == nil)
-        // Private mode: Background types into the shared app's process; Dry run types nothing.
-        #expect(ClientSession.insertRefusal(mode: .background, targetApp: "Notes", targetFrontmost: false) == nil)
-        #expect(ClientSession.insertRefusal(mode: .dryRun, targetApp: "Notes", targetFrontmost: false) == nil)
-        // Drive types into the frontmost app: only when that is the shared app.
-        #expect(ClientSession.insertRefusal(mode: .drive, targetApp: "Notes", targetFrontmost: true) == nil)
-        #expect(ClientSession.insertRefusal(mode: .drive, targetApp: "Notes", targetFrontmost: false)?.hasPrefix("off_target_app") == true)
-    }
-
-    /// Drive without consent: if the Insert guard ever failed, the backend
-    /// would refuse (`mode_unavailable`), so this test can never type.
-    @Test func privateModeInsertInDriveIsRefusedOffTheSharedApp() async throws {
+    @Test func backgroundInsertSendsAnswerText() {
         var config = SessionConfig()
-        config.mode = .drive
-        config.driveConsent = false
-        config.targetApp = "NoSuchApp-FreefallTests"
+        config.mode = .background
+        config.targetApp = "Notes"
         config.flyToTargets = false
         let s = ClientSession(config: config)
-        s.connection.sentTap = { _ in }
-        var frontmost = false
-        s.targetFrontmostCheck = { frontmost }
-        var done: [ExecOutcome] = []
-        s.events.commandDone = { done.append($1) }
-
-        func runInsert() async throws -> ExecOutcome {
-            done.removeAll()
-            #expect(s.insertAnswer("Meet at 3 pm."))
-            s.queue = [WireCommand(cmdID: "c_ins", line: try #require(AnswerText.typeLine("Meet at 3 pm.")), frameSeq: nil, mode: "drive")]
-            s.pump()
-            for _ in 0..<100 where done.isEmpty { try await Task.sleep(nanoseconds: 10_000_000) }
-            return try #require(done.first)
-        }
-
-        let refused = try await runInsert()
-        #expect(!refused.ok && refused.error?.hasPrefix("off_target_app") == true && refused.via == "none")
-        #expect(!s.insertPending)
-
-        // Shared app frontmost: the guard lets it through (here the backend then refuses: no consent).
-        frontmost = true
-        let passed = try await runInsert()
-        #expect(passed.error == "mode_unavailable")
-
-        // A model's own `type` line (no Insert pending) is not the Insert's: the guard stays out.
-        frontmost = false
-        done.removeAll()
-        s.queue = [WireCommand(cmdID: "c_model", line: #"type "x""#, frameSeq: nil, mode: "drive")]
-        s.pump()
-        for _ in 0..<100 where done.isEmpty { try await Task.sleep(nanoseconds: 10_000_000) }
-        #expect(done.first?.error == "mode_unavailable")
+        var sent: [Envelope] = []
+        s.connection.sentTap = { sent.append($0) }
+        #expect(s.insertAnswer("Meet at 3 pm."))
+        #expect(s.insertPending)
     }
 
     @Test func copyKeepsTheExactAnswer() {

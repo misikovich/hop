@@ -109,9 +109,6 @@ import Testing
         let text = Disclosure.firstRun(provider: ChatGPTPlan.providerName, model: nil, liveProvider: "gemini-live:gemini-4-live",
                                        liveOn: false, openAIKey: false)
         #expect(text == "Hop sends your screen, your voice and the text of the app you are using to OpenAI, while it is running.")
-        #expect(Disclosure.menuBarTitle(capture: .screen, targetApp: nil,
-                                        recipients: Disclosure.recipients(provider: ChatGPTPlan.providerName, liveProvider: nil,
-                                                                          openAIKey: false)) == "Screen → OpenAI")
     }
 
     /// Picking DeepSeek (planner, and push to talk when no OpenAI key is
@@ -235,15 +232,9 @@ import Testing
 
     /// Idle: frames stay with the brain on this Mac until you ask.
     @Test func idleIndicatorSaysSharedWhenYouAsk() {
-        #expect(Disclosure.menuBarTitle(capture: .screen, targetApp: nil, recipients: ["OpenAI"], active: false)
-            == "Shared with OpenAI when you ask")
-        #expect(Disclosure.menuBarTitle(capture: .app, targetApp: "Safari", recipients: ["OpenAI", "Google"], active: false)
-            == "Shared with OpenAI and Google when you ask")
         #expect(Disclosure.indicator(capture: .screen, targetApp: nil, recipients: ["OpenAI"], active: false)
             .hasPrefix("Shared with OpenAI when you ask"))
         #expect(!Disclosure.indicator(capture: .screen, targetApp: nil, recipients: ["OpenAI"], active: false).contains("Sending"))
-        #expect(Disclosure.menuBarTitle(capture: .app, targetApp: nil, recipients: ["OpenAI"]) == "Private: no app picked")
-        #expect(Disclosure.menuBarTitle(capture: .screen, targetApp: nil, recipients: []) == "Stays on this Mac")
     }
 
     @Test func indicatorSaysWhatAndToWhom() {
@@ -253,8 +244,6 @@ import Testing
             == "Private: sending only Safari to OpenAI and Google")
         #expect(Disclosure.indicator(capture: .app, targetApp: nil, recipients: ["OpenAI"]).contains("pick an app"))
         #expect(Disclosure.indicator(capture: .screen, targetApp: nil, recipients: []) == "Your screen, voice and app text stay on this Mac")
-        #expect(Disclosure.menuBarTitle(capture: .screen, targetApp: nil, recipients: ["OpenAI", "Google"]) == "Screen → OpenAI, Google")
-        #expect(Disclosure.menuBarTitle(capture: .app, targetApp: "Safari", recipients: ["OpenAI"]) == "Safari → OpenAI")
     }
 
     @Test func sessionCreateCarriesCaptureAndConfirmations() throws {
@@ -282,9 +271,7 @@ import Testing
         #expect(r(["ollama:qwen2.5vl:7b", "heuristic", "whisper-local", "parakeet:v3"]).isEmpty)
         #expect(r(["ollama:qwen2.5vl:7b", "openai:gpt-6-luna", "openai:gpt-4o-mini-transcribe"]) == ["OpenAI"])
         #expect(r(["anthropic:claude-sonnet-5", "openai:gpt-6-luna"]) == ["Anthropic", "OpenAI"])
-        #expect(r(["structured:openrouter:google/gemini-2.5-flash"]) == ["OpenRouter (Google model)"])
-        #expect(r(["jev:openrouter:typesafe/jev-1.14"]) == ["OpenRouter"])
-        #expect(r(["jev"]) == ["TypeSafe"])
+        #expect(r(["openai:gpt-6-luna"]) == ["OpenAI"])
         #expect(r(["groq:whisper-large-v3"]) == ["Groq"])
         #expect(r(["someco:model"]) == ["someco"])  // unknown here: named by its id, never left out
         #expect(r([Disclosure.unknownSpeechSpec]) == ["an unknown speech-to-text service"])
@@ -342,5 +329,9 @@ import Testing
             == "http://gpu:11434/v1")
         #expect(Disclosure.baseURL(vendor: "ollama", env: [:], configText: "base_urls.ollama = \"http://a/v1\"\n")
             == "http://a/v1")
+    }
+
+    @Test func appleSpeechIsNeverARecipient() {
+        #expect(!Disclosure.recipients(provider: "OpenAI", model: nil, liveProvider: nil, openAIKey: true).contains("Apple"))
     }
 }

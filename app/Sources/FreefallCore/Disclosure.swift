@@ -13,12 +13,9 @@ public enum Disclosure {
         case "openai-decisions", "decisions": return "OpenAI"  // the safety check's Decisions API
         case "chatgpt", "codex": return "OpenAI"  // ChatGPT plan: screenshots go to OpenAI through the Codex CLI
         case "anthropic", "claude": return "Anthropic"
-        case "gemini", "google", "gemini-live", "gemini-duplex", "gemini-computer-use": return "Google"
+        case "gemini", "google", "gemini-live": return "Google"
         case "deepseek": return "DeepSeek"
-        case "dashscope", "qwen", "qwen-omni": return "Alibaba Cloud"
-        case "vercel": return "Vercel"
         case "groq": return "Groq"  // speech-to-text
-        case "jev", "typesafe": return "TypeSafe"  // the Jev safety check
         default: return nil
         }
     }
@@ -242,17 +239,6 @@ public enum Disclosure {
         return plannerName(provider: provider, model: model)
     }
 
-    /// Per-app notes (Settings > Privacy), in "What leaves your Mac" and the notes section.
-    public static func appNotesLine(recipient: String?) -> String {
-        guard let recipient else {
-            return "Notes for one app stay on this Mac: the model you picked runs here."
-        }
-        return "Notes for one app go to \(recipient) with requests while that app is the one Hop works in or the one in front."
-    }
-
-    /// The first-run screen for the current setup. The Live model's company
-    /// is named only while Live is on: with Live off nothing goes to it, so
-    /// the Demo model with Live off and no OpenAI key stays on this Mac.
     /// Turning Live on later asks again with it named (`Consent`).
     public static func firstRun(provider: String, model: String?, liveProvider: String, liveOn: Bool,
                                 openAIKey: Bool, localBaseURL: String? = nil, voiceLocal: Bool = false,
@@ -309,18 +295,6 @@ public enum Disclosure {
 
     /// The line under it, next to the Private mode link.
     public static let privateModeHint = "Private mode sends only the windows of one app you pick."
-
-    /// The menu-bar line. While Freefall works on something (a task, push to
-    /// talk, Live): "Screen → OpenAI", "Safari → OpenAI, Google". While idle
-    /// frames stay with the brain on this Mac until you ask: "Shared with
-    /// OpenAI when you ask".
-    public static func menuBarTitle(capture: CaptureMode, targetApp: String?, recipients: [String], active: Bool = true) -> String {
-        let app = targetApp.flatMap { $0.isEmpty ? nil : $0 }
-        if capture == .app && app == nil { return "Private: no app picked" }
-        if recipients.isEmpty { return "Stays on this Mac" }
-        guard active else { return "Shared with \(list(recipients)) when you ask" }
-        return "\(capture == .screen ? "Screen" : app ?? "") → \(recipients.joined(separator: ", "))"
-    }
 
     /// The indicator sentence (tooltip, popover, Settings): what is sent, and
     /// to whom; while idle, that it is shared only when you ask.

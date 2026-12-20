@@ -96,3 +96,28 @@ private func step(_ id: String, _ line: String) -> Step {
     #expect(!tasks.contains { $0.id == "stale" })
     #expect(tasks.contains { $0.title == "B" && $0.state == "active" })
 }
+
+@Test func historyStoreDebouncesAndFlushWritesLatestRecord() {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("hop-history-\(UUID().uuidString)")
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let file = dir.appendingPathComponent("history.json")
+    let prevEnabled = HistoryStore.enabled
+    let prevOverride = HistoryStore.urlOverride
+    HistoryStore.enabled = true
+    HistoryStore.urlOverride = file
+    defer {
+        HistoryStore.flush()
+        HistoryStore.urlOverride = prevOverride
+        HistoryStore.enabled = prevEnabled
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    let first = [TaskRecord(id: "1", title: "first", state: "done", started: Date(timeIntervalSince1970: 1), ended: Date(timeIntervalSince1970: 2), mode: "background")]
+    let second = [TaskRecord(id: "2", title: "second", state: "done", started: Date(timeIntervalSince1970: 3), ended: Date(timeIntervalSince1970: 4), mode: "background")]
+    HistoryStore.save(first, session: "s_1")
+    HistoryStore.save(second, session: "s_1")
+    HistoryStore.flush()
+
+    let loaded = HistoryStore.load()
+    #expect(loaded.count == 1 && loaded[0].id == "2" && loaded[0].title == "second")
+}

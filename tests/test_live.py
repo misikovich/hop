@@ -15,12 +15,11 @@ from freefall.config import Config
 from freefall.elements import ElementStore
 from freefall.live import Resolver, make_backend, match_ax
 from freefall.live.agent import QUEUED_AFTER_DENY, LiveAgent, act_failed, voiced
-from freefall.live.base import LiveEvent, Usage, resample_pcm16
-from freefall.live.fake import FakeLiveBackend
+from freefall.live.base import LiveEvent, resample_pcm16
+from live_stub import FakeLiveBackend
 from freefall.live.gemini import GeminiLiveBackend, usage_from
 from freefall.live.openai import OpenAIRealtimeBackend
 from freefall.live.openai import usage_from as oa_usage
-from freefall.live.qwen import QwenOmniBackend
 from freefall.server.session import Session
 from freefall.types import Frame
 
@@ -81,12 +80,10 @@ def test_usage_cost():
         }
     )
     assert (u.in_audio, u.in_image, u.in_text, u.out_text) == (1000, 2000, 500, 50)
-    assert abs(u.cost("gemini-4-live") - (1000 * 3 + 2000 * 1 + 500 * 0.75 + 50 * 4.5) / 1e6) < 1e-12
     o = oa_usage(
         {"input_token_details": {"audio_tokens": 10, "image_tokens": 5}, "output_token_details": {"text_tokens": 3}}
     )
     assert (o.in_audio, o.in_image, o.out_text) == (10, 5, 3)
-    assert Usage().cost("unknown-model") == 0.0
 
 
 class StubGeminiSession:
@@ -150,14 +147,12 @@ def test_live_uses_system_socks_proxy(backend, monkeypatch):
     assert dial.await_args.args == ("live.invalid", 443)
 
 
-@pytest.mark.parametrize("site", ["gemini-live", "openai-live", "openai-realtime-planner"])
+@pytest.mark.parametrize("site", ["gemini-live", "openai-live"])
 @pytest.mark.parametrize("base_url", ["https://127.0.0.1:9/v1", "https://localhost:9/v1", "https://[::1]:9/v1"])
 def test_loopback_base_url_never_goes_through_the_proxy(site, base_url, monkeypatch):
     # With SOCKS_PROXY set and no NO_PROXY, a local server's key and frames
-    # must not be handed to the proxy (the httpx clients and dexter skip it too).
+    # must not be handed to the proxy.
     from python_socks.async_.asyncio import Proxy
-
-    from freefall.providers.openai_realtime import OpenAIRealtime
 
     monkeypatch.setattr("urllib.request.getproxies", lambda: {"socks": "http://127.0.0.1:1080"})
     monkeypatch.setattr("urllib.request.proxy_bypass", lambda host: False)
@@ -170,11 +165,8 @@ def test_loopback_base_url_never_goes_through_the_proxy(site, base_url, monkeypa
         with pytest.raises(OSError, match="direct dial"):
             if site == "gemini-live":
                 await GeminiLiveBackend(api_key="k", base_url=base_url).connect("sys", [])
-            elif site == "openai-live":
-                await OpenAIRealtimeBackend(api_key="k", base_url=base_url).connect("sys", [])
             else:
-                async for _ in OpenAIRealtime(api_key="k", base_url=base_url).stream([]):
-                    pass
+                await OpenAIRealtimeBackend(api_key="k", base_url=base_url).connect("sys", [])
 
     asyncio.run(run())
     proxied.assert_not_awaited()
@@ -215,13 +207,6 @@ def test_openai_dispatches_only_completed_function_calls():
         assert await anext(events) == LiveEvent("turn_complete")
 
     asyncio.run(run())
-
-
-def test_qwen_dispatches_on_arguments_done():
-    b = QwenOmniBackend(api_key="k")
-    call = dict(type="response.function_call_arguments.done", call_id="c1", name="say", arguments='{"text":"hi"}')
-    b._ws = Mock(recv=AsyncMock(side_effect=[json.dumps(call)]))
-    assert asyncio.run(anext(b.events())) == LiveEvent("tool_call", call_id="c1", name="say", args={"text": "hi"})
 
 
 @pytest.mark.parametrize(("limit", "expected"), [(1, "FFFFF"), (2, "FCFFC"), (3, "FCCFC")])
@@ -304,6 +289,7 @@ def test_openai_crops_cannot_outlive_their_screen(monkeypatch):
 def local_session():
     cfg = Config(provider="fake:scripted", decider="local", grounder="", live_provider="fake:fixture")
     s = Session(cfg)
+    s.local = True
     s.capabilities = {"ax.query"}
     s.ring.push(Frame(jpeg(), 1280, 831, s.clock.now()))
     seen = []
@@ -313,6 +299,14 @@ def local_session():
         return FIXTURE
 
     s.ax_query = ax_query
+    real_request = s.request
+
+    async def local_request(key, kind, timeout, **data):
+        if s.local:
+            return {"ok": True, "at": s.clock.now()}
+        return await real_request(key, kind, timeout, **data)
+
+    s.request = local_request
     return s, seen
 
 
@@ -366,7 +360,7 @@ def test_live_start_keeps_a_command_started_during_connect(monkeypatch):
 
         s.emit = emit
         monkeypatch.setattr(FakeLiveBackend, "connect", lambda *_: asyncio.wait_for(pending.wait(), 2))
-        action = asyncio.create_task(s.call("act", lines=["hold shift"]))
+        action = asyncio.create_task(s.live_act(["hold shift"]))
         try:
             await s.live_start()
             assert s.live is not None and s.status == "Working"
@@ -977,13 +971,14 @@ def live_confirm_session(monkeypatch):
     """A Background session bound to FixtureApp whose gate asks about every
     line, with a fake client that records what it is sent."""
     from freefall.safety.gate import SafetyGate, Verdict
-    from freefall.server import dispatch
+    from freefall.server import dispatch, session as session_mod
 
     async def risky(self, cmd, frame=None, context="", under="", targets=(), held=(), app=None):
         return Verdict("confirm", "risk 0.90 >= 0.6", 0.9)
 
     monkeypatch.setattr(SafetyGate, "assess", risky)
-    monkeypatch.setattr(dispatch, "SCRIPTED_VENDORS", set())
+    monkeypatch.setattr(dispatch, "scripted", lambda spec: False)
+    monkeypatch.setattr(session_mod, "scripted", lambda spec: False)
     s, _ = local_session()
     s.local, s.target_app, s.capture_mode = False, "FixtureApp", "app"
     s.modes, s.mode = {"dry-run", "background"}, "background"
@@ -1033,10 +1028,7 @@ def test_a_pending_live_confirmation_blocks_every_other_action_and_stop_clears_i
                 assert not drawing.done() and s.acting_owner is act
                 with pytest.raises(ValueError, match="busy"):
                     await s.insert_answer("hello")
-                with pytest.raises(ValueError, match="busy"):
-                    await s.call("act", lines=["press return"])
-                with pytest.raises(ValueError, match="busy"):
-                    await s.call("set_mode", mode="dry-run")
+                assert (await s.live_act(["press return"]))[0].startswith("busy:")
                 await s.stop()
                 # Stop waited for the Live batch: the turn is free and the question is gone.
                 assert act.done() and drawing.done() and not s.acting and ask["confirm_id"] not in s.pending
@@ -1080,7 +1072,7 @@ def test_live_stop_tool_cancels_delegated_job_and_allows_followup():
                 await asyncio.gather(*s.live.tasks, return_exceptions=True)
                 assert s.live.backend.results == [("task", {"ok": True})], s.live.backend.results
                 assert s.job.cancelled() and not s.pending and not s.stopping
-                assert (await s.call("task_status", id=task["task_id"]))["state"] == "stopped"
+                assert s.describe(s.tasks.get(task["task_id"]))["state"] == "stopped"
 
                 # The next action needs a frame strictly newer than the stop.
                 s.ring.push(Frame(jpeg(), 1280, 831, s.clock.now() + 0.1))

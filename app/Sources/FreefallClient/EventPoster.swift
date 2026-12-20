@@ -118,6 +118,17 @@ public final class CGEventPoster: EventPoster {
     }
 
     private var downStrokes: [String: KeyStroke] = [:]
+    private var lastWindowLookup: (pid: pid_t, point: CGPoint, at: Double, wid: CGWindowID?)?
+
+    private func cachedWindowID(pid: pid_t, at point: CGPoint) -> CGWindowID? {
+        let now = ProcessInfo.processInfo.systemUptime
+        if let c = lastWindowLookup, c.pid == pid, c.point == point, now - c.at < 0.05 {
+            return c.wid
+        }
+        let wid = Self.windowID(pid: pid, at: point)
+        lastWindowLookup = (pid, point, now, wid)
+        return wid
+    }
 
     public func post(_ e: OSEvent, to target: PostTarget) throws {
         let point = (e.x != nil && e.y != nil) ? CGPoint(x: e.x!, y: e.y!) : currentPoint(target)
@@ -139,7 +150,7 @@ public final class CGEventPoster: EventPoster {
             if e.kind == .mouseDown || e.kind == .mouseUp {
                 ev.setIntegerValueField(.mouseEventClickState, value: Int64(e.clickState))
             }
-            if case .process(let pid) = target, let wid = Self.windowID(pid: pid, at: point) {
+            if case .process(let pid) = target, let wid = cachedWindowID(pid: pid, at: point) {
                 // Events posted to a process skip the window server's hit test;
                 // without a window number AppKit cannot route the click.
                 ev.setIntegerValueField(Self.windowUnderPointer, value: Int64(wid))
@@ -175,7 +186,7 @@ public final class CGEventPoster: EventPoster {
                 throw PostError.createFailed("scroll")
             }
             ev.location = point
-            if case .process(let pid) = target, let wid = Self.windowID(pid: pid, at: point) {
+            if case .process(let pid) = target, let wid = cachedWindowID(pid: pid, at: point) {
                 ev.setIntegerValueField(Self.windowUnderPointer, value: Int64(wid))
                 ev.setIntegerValueField(Self.windowThatCanHandle, value: Int64(wid))
             }

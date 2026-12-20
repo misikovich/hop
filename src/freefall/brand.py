@@ -1,18 +1,8 @@
-"""The product is called Hop. It was called Freefall, and the Python package,
-modules and source folders keep that name (this fork merges upstream changes).
-
-  NAME                  the name people see
-  migrate_legacy_paths  moves ~/.freefall, ~/.config/freefall and the macOS
-                        Application Support and Logs folders to their Hop
-                        names, leaving a symlink at each old path
-  apply_env_aliases     HOP_* environment variables work as the FREEFALL_*
-                        ones the code reads
-"""
+"""Product naming, legacy Freefall path migration, and HOP_* env aliases."""
 
 from __future__ import annotations
 
 import os
-import sys
 from pathlib import Path
 
 NAME = "Hop"
@@ -20,18 +10,13 @@ NAME = "Hop"
 LEGACY_FOLDERS = [
     (".freefall", ".hop"),
     (".config/freefall", ".config/hop"),
+    ("Library/Application Support/Freefall", "Library/Application Support/Hop"),
+    ("Library/Logs/Freefall", "Library/Logs/Hop"),
 ]
-if sys.platform == "darwin":
-    LEGACY_FOLDERS += [
-        ("Library/Application Support/Freefall", "Library/Application Support/Hop"),
-        ("Library/Logs/Freefall", "Library/Logs/Hop"),
-    ]
 
 
 def migrate_legacy_paths(home: Path | None = None) -> list[str]:
-    """Move each old folder to its new name and leave a symlink behind, so
-    nothing that still uses an old path breaks. Never merges: when both
-    exist, both stay. Returns the folders moved."""
+    """Move legacy Freefall folders to Hop names and leave symlinks behind."""
     home = home or Path.home()
     moved = []
     for old, new in LEGACY_FOLDERS:
@@ -46,8 +31,6 @@ def migrate_legacy_paths(home: Path | None = None) -> list[str]:
         try:
             src.symlink_to(dst, target_is_directory=True)
         except OSError:
-            # No link possible (Windows without the privilege): put the folder
-            # back, so tools that still read the old path keep their data.
             try:
                 dst.rename(src)
             except OSError:

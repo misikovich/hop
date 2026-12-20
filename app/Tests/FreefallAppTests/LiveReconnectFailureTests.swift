@@ -23,7 +23,7 @@ import Testing
     state.consent = Disclosure.Consent(accepted: Set(state.recipients(includeLive: true)))  // Live's company accepted
     state.overlay.model.set(state: .listening)
 
-    state.mode = .guide  // closes the session and reconnects because Live is on
+    state.mode = .dryRun  // closes the session and reconnects because Live is on
 
     #expect(starts == 1)
     #expect(state.status == .unreachable("The brain could not start."))

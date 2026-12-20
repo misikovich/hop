@@ -144,7 +144,7 @@ import Testing
         defer { try? FileManager.default.removeItem(at: dir) }
         let shared = try writeApp(in: dir, file: "SharedApp", id: "example.sharedapp", localized: "Partagé")
         let other = try writeApp(in: dir, file: "Other", id: "example.other", localized: "Autre")
-        for mode in [InputMode.dryRun, .background, .drive] {
+        for mode in [InputMode.dryRun, .background] {
             for target in ["SharedApp", "example.sharedapp"] {
                 let (ex, opened) = executor(target: target, dir: dir, mode: mode)
                 #expect(ex.open("Partagé").ok)

@@ -91,6 +91,7 @@ enum HopMigration {
         var out: CFTypeRef?
         guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess,
               let items = out as? [[String: Any]] else { return }
+        var copied = false
         for account in items.compactMap({ $0[kSecAttrAccount as String] as? String }) where !KeychainStore.has(account: account) {
             let read: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                        kSecAttrService as String: legacyKeychainService,
@@ -99,7 +100,8 @@ enum HopMigration {
             var data: CFTypeRef?
             guard SecItemCopyMatching(read as CFDictionary, &data) == errSecSuccess,
                   let d = data as? Data, let value = String(data: d, encoding: .utf8), !value.isEmpty else { continue }
-            KeychainStore.save(value, account: account)
+            if KeychainStore.save(value, account: account) { copied = true }
         }
+        if copied { AppState.keyPresence.clear() }
     }
 }

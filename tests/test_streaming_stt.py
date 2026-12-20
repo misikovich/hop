@@ -16,8 +16,39 @@ from freefall.audio.early import EarlyTranscriber
 from freefall.audio.streaming import OpenAIRealtimeTranscription, supports_streaming
 from freefall.config import Config
 from freefall.server.session import HEADER
-from test_early_stt import RATE, CountingSTT, quiet, voiced
 from test_server import client, send, until
+
+RATE = 24_000
+
+
+def quiet(ms: float) -> bytes:
+    return b"\x00\x00" * int(RATE * ms / 1000)
+
+
+def voiced(ms: float) -> bytes:
+    import math
+    import struct
+
+    n = int(RATE * ms / 1000)
+    return b"".join(struct.pack("<h", int(12000 * math.sin(2 * math.pi * 220 * i / RATE))) for i in range(n))
+
+
+class CountingSTT:
+    name = "counting"
+
+    def __init__(self, text: str = "hello", delay: float = 0.0, error: Exception | None = None):
+        self.text = text
+        self.delay = delay
+        self.error = error
+        self.calls: list[bytes] = []
+
+    async def transcribe(self, pcm: bytes, rate: int = RATE) -> str:
+        self.calls.append(pcm)
+        if self.delay:
+            await asyncio.sleep(self.delay)
+        if self.error:
+            raise self.error
+        return self.text
 
 
 def chunked(pcm: bytes, step: int = 960):

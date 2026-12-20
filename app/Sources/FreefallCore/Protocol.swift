@@ -69,12 +69,58 @@ public struct Envelope: Codable, Equatable, Sendable {
         return String(decoding: try enc.encode(self), as: UTF8.self)
     }
 
+    public static func encode<T: Encodable>(
+        type: String,
+        id: String = Envelope.newID(),
+        session: String? = nil,
+        ts: Double,
+        payload: T
+    ) throws -> String {
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return String(decoding: try enc.encode(TypedEnvelope(type: type, id: id, session: session, ts: ts, data: payload)), as: UTF8.self)
+    }
+
     public static func decode(_ text: String) throws -> Envelope {
         try JSONDecoder().decode(Envelope.self, from: Data(text.utf8))
     }
 
     /// Decode `data` into a typed payload.
     public func payload<T: Decodable>(_ type: T.Type) throws -> T { try data.decode(type) }
+}
+
+/// Zero-intermediate-JSONValue envelope encoder for hot WebSocket sends.
+public struct TypedEnvelope<T: Encodable>: Encodable {
+    public var type: String
+    public var id: String
+    public var session: String?
+    public var ts: Double
+    public var data: T
+
+    public init(type: String, id: String = Envelope.newID(), session: String? = nil, ts: Double, data: T) {
+        self.type = type
+        self.id = id
+        self.session = session
+        self.ts = ts
+        self.data = data
+    }
+}
+
+/// Header-only decode so incoming frames can decode `data` straight into `T`.
+public struct EnvelopeHeader: Decodable, Sendable {
+    public var type: String
+    public var id: String?
+    public var session: String?
+    public var ts: Double?
+}
+
+/// Decode an envelope's `data` field directly into `T` from the raw frame bytes.
+public struct DecodedEnvelope<T: Decodable>: Decodable {
+    public var type: String
+    public var id: String
+    public var session: String?
+    public var ts: Double
+    public var data: T
 }
 
 // MARK: - Typed payloads (client -> brain)
@@ -98,10 +144,6 @@ public struct DisplayInfo: Codable, Equatable, Sendable {
 public enum InputMode: String, Codable, CaseIterable, Sendable {
     case dryRun = "dry-run"
     case background
-    case drive
-    /// Explain, point and draw; never act. The executor refuses every acting
-    /// command in this mode (Command.isGuideSafe) and posts no OS event.
-    case guide
 }
 
 public struct SessionCreate: Codable, Equatable, Sendable {
@@ -142,7 +184,7 @@ public struct SessionCreate: Codable, Equatable, Sendable {
 /// the offline fake stay reachable from `freefall-client` for development only.
 public enum LiveProviders {
     public static let appDefault = "gemini-live:gemini-live-1"
-    public static let appVendors: Set<String> = ["gemini-live", "gemini", "gemini-duplex", "openai-realtime", "realtime", "openai"]
+    public static let appVendors: Set<String> = ["gemini-live", "gemini", "openai-realtime", "realtime", "openai"]
 
     /// `spec` when the app may use it, else the default.
     public static func forApp(_ spec: String?) -> String {

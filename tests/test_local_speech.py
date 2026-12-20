@@ -178,10 +178,9 @@ def test_no_brain_code_runs_an_installer():
     assert hits == []
 
 
-def test_a_missing_extra_is_explained(files, no_extra, capsys):
+def test_a_missing_extra_is_explained(files, no_extra):
     with pytest.raises(local_speech.LocalSpeechError, match="not part of this brain .the local-stt extra."):
         local_speech._run(SPEC, b"")
-    assert main(["run", "--voice-file", "x.wav", "--stt", SPEC, "--provider", "fake:demo"]) == 2
 
 
 def test_the_extra_stays_out_of_the_default_install():

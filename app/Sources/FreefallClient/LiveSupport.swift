@@ -224,21 +224,33 @@ public enum AXSearch {
         let root = AXNode.application(pid: a.processIdentifier)
         AXUIElementSetMessagingTimeout(root.element, 0.1)
         guard let f = root.focused else { return nil }
-        let role = isSecure(role: f.role, subrole: f.subrole) ? "AXSecureTextField" : reportedRole(role: f.role, subrole: f.subrole)
-        var title = ElementContext.name(title: f.title, label: f.label, placeholder: f.string("AXPlaceholderValue") ?? "",
-                                        help: f.string(kAXHelpAttribute) ?? "")
+        let fmap = f.attrs([kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, "AXPlaceholderValue", kAXHelpAttribute, kAXParentAttribute])
+        let fRole = AXNode.stringValue(fmap[kAXRoleAttribute]) ?? ""
+        let fSub = AXNode.stringValue(fmap[kAXSubroleAttribute]) ?? ""
+        let role = isSecure(role: fRole, subrole: fSub) ? "AXSecureTextField" : reportedRole(role: fRole, subrole: fSub)
+        var title = ElementContext.name(
+            title: AXNode.stringValue(fmap[kAXTitleAttribute]) ?? "",
+            label: AXNode.stringValue(fmap[kAXDescriptionAttribute]) ?? "",
+            placeholder: AXNode.stringValue(fmap["AXPlaceholderValue"]) ?? "",
+            help: AXNode.stringValue(fmap[kAXHelpAttribute]) ?? ""
+        )
         var context = ""
-        var p = f.parent
+        var p: AXNode? = fmap[kAXParentAttribute].flatMap { CFGetTypeID($0) == AXUIElementGetTypeID() ? AXNode($0 as! AXUIElement) : nil }
         var depth = 0
-        while let n = p, depth < 12, n.role != "AXApplication" {
+        while let n = p, depth < 12 {
+            let nmap = n.attrs([kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXParentAttribute])
+            let nRole = AXNode.stringValue(nmap[kAXRoleAttribute]) ?? ""
+            if nRole == "AXApplication" { break }
             depth += 1
-            let own = n.title.isEmpty ? n.label : n.title
-            if title.isEmpty, n.role != "AXWindow", !own.isEmpty { title = String(own.prefix(ElementContext.nameLimit)) }
-            if context.isEmpty, ElementContext.isDialog(role: n.role, subrole: n.subrole, title: own) {
+            let nTitle = AXNode.stringValue(nmap[kAXTitleAttribute]) ?? ""
+            let nLabel = AXNode.stringValue(nmap[kAXDescriptionAttribute]) ?? ""
+            let own = nTitle.isEmpty ? nLabel : nTitle
+            if title.isEmpty, nRole != "AXWindow", !own.isEmpty { title = String(own.prefix(ElementContext.nameLimit)) }
+            if context.isEmpty, ElementContext.isDialog(role: nRole, subrole: AXNode.stringValue(nmap[kAXSubroleAttribute]) ?? "", title: own) {
                 context = dialogText(n, title: own)
             }
             if !title.isEmpty && !context.isEmpty { break }
-            p = n.parent
+            p = nmap[kAXParentAttribute].flatMap { CFGetTypeID($0) == AXUIElementGetTypeID() ? AXNode($0 as! AXUIElement) : nil }
         }
         return (role, title, context)
     }
@@ -269,7 +281,6 @@ public final class VoicePlayer {
     let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
     // Touched only on `audioQueue` so AVAudioEngine / AVAudioPlayerNode calls never hold `playbackLock`.
     var started = false
-    public var onLevel: ((Double) -> Void)?
 
     public init() {
         configObserver = NotificationCenter.default.addObserver(
@@ -318,11 +329,14 @@ public final class VoicePlayer {
         let n = pcm.count / 2
         guard n > 0, let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(n)) else { return }
         buf.frameLength = AVAudioFrameCount(n)
-        var samples = [Int16](repeating: 0, count: n)
-        _ = samples.withUnsafeMutableBytes { pcm.copyBytes(to: $0) }
         let dst = buf.floatChannelData![0]
-        for i in 0..<n { dst[i] = Float(Int16(littleEndian: samples[i])) / 32768 }
-        onLevel?(AudioLevel.level(samples))
+        pcm.withUnsafeBytes { raw in
+            for i in 0..<n {
+                let lo = Int16(raw[i * 2])
+                let hi = Int16(raw[i * 2 + 1]) << 8
+                dst[i] = Float(lo | hi) / 32768
+            }
+        }
         let scheduledGeneration = playbackLock.withLock { () -> UInt64 in
             pending += 1
             return generation

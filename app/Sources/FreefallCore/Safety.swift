@@ -2,17 +2,20 @@ import Foundation
 
 /// Monotonic session clock in seconds; starts at 0 on `session.create`.
 public final class SessionClock: @unchecked Sendable {
+    private static let timebase: (numer: Double, denom: Double)? = {
+        var tb = mach_timebase_info_data_t()
+        guard mach_timebase_info(&tb) == 0, tb.denom != 0 else { return nil }
+        return (Double(tb.numer), Double(tb.denom))
+    }()
     private let start: UInt64
     public init() { start = DispatchTime.now().uptimeNanoseconds }
     public init(startNanos: UInt64) { start = startNanos }
     public func now() -> Double { Double(DispatchTime.now().uptimeNanoseconds &- start) / 1e9 }
     public func ms(since t: Double) -> Double { (now() - t) * 1000 }
-    /// A host-time instant (mach_absolute_time ticks, as ScreenCaptureKit's
-    /// displayTime) on this clock; nil before the clock started.
+    /// A host-time instant (mach_absolute_time ticks) on this clock; nil before start.
     public func at(hostTicks: UInt64) -> Double? {
-        var tb = mach_timebase_info_data_t()
-        guard mach_timebase_info(&tb) == 0, tb.denom != 0 else { return nil }
-        let nanos = UInt64((Double(hostTicks) * Double(tb.numer) / Double(tb.denom)).rounded())
+        guard let tb = Self.timebase else { return nil }
+        let nanos = UInt64((Double(hostTicks) * tb.numer / tb.denom).rounded())
         return at(uptimeNanos: nanos)
     }
     /// An uptime instant in nanoseconds (DispatchTime's) on this clock; nil before the clock started.
@@ -110,19 +113,6 @@ public struct InputArbiter: Sendable {
 
     public init() {}
 
-    public init(tolerance: PointerTolerance) {
-        apply(tolerance)
-    }
-
-    /// Use the motion rule of `t`. `.standard` is the rule above with its
-    /// defaults (3 events in 0.25 s, any distance).
-    public mutating func apply(_ t: PointerTolerance) {
-        moveThreshold = t.moveThreshold
-        moveWindow = t.moveWindow
-        minTravel = t.minTravel
-        moves.removeAll()
-    }
-
     public mutating func observe(_ e: ObservedInput, agentBusy: Bool) -> Decision {
         if e.isOurs { return .ignore }
         if e.kind == .flagsChanged, let f = e.flags {
@@ -153,51 +143,6 @@ public struct InputArbiter: Sendable {
     }
 
     public func idleFor(now: Double) -> Double { lastUserInput.map { now - $0 } ?? .infinity }
-}
-
-/// How much pointer motion counts as "you took control" (Settings > Safety).
-/// Gamepad and assistive pointers (head pointers, joysticks, eye trackers)
-/// drift and jitter by themselves, which Standard can read as a takeover.
-///
-/// - `standard` (default): 3 motion events within 0.25 s, any distance:
-///   exactly the rule before this setting existed.
-/// - `sensitive`: 2 motion events within 0.25 s.
-/// - `assistive`: 3 motion events within 0.5 s that also travel at least
-///   48 points in a straight line, so drift and jitter in place never stop a
-///   task while a deliberate move (about 100 points a second or faster) does.
-///
-/// Only motion changes: a click, key, scroll or drag by the user interrupts
-/// in every tolerance, and Esc twice always stops everything. Drive and
-/// Dry-run use the chosen tolerance; Background keeps Standard
-/// (`effective(for:)`).
-public enum PointerTolerance: String, CaseIterable, Codable, Sendable {
-    case sensitive, standard, assistive
-
-    public var moveThreshold: Int { self == .sensitive ? 2 : 3 }
-    public var moveWindow: Double { self == .assistive ? 0.5 : 0.25 }
-    public var minTravel: Double { self == .assistive ? 48 : 0 }
-
-    public var title: String {
-        switch self {
-        case .sensitive: return "Sensitive"
-        case .standard: return "Standard"
-        case .assistive: return "Assistive"
-        }
-    }
-
-    public var note: String {
-        switch self {
-        case .sensitive: return "The smallest pointer move stops a task."
-        case .standard: return "A short pointer move stops a task."
-        case .assistive: return "For gamepad, head and other assistive pointers: drift is ignored, a deliberate move still stops a task."
-        }
-    }
-
-    /// The tolerance takeover detection uses in `mode`: the chosen one in
-    /// Drive and Dry-run, Standard in Background.
-    public func effective(for mode: InputMode) -> PointerTolerance {
-        mode == .background ? .standard : self
-    }
 }
 
 /// Which cells of a `cols` x `rows` grid over a `width` x `height` frame

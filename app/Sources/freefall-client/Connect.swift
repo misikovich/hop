@@ -18,8 +18,6 @@ enum Connect {
             cfg.brainURL = u
         }
         cfg.mode = args.mode(default: .background)
-        cfg.driveConsent = args.flags.contains("drive-consent")
-        if cfg.mode == .drive && !cfg.driveConsent { fail("drive mode needs --drive-consent (it moves your real pointer)") }
         cfg.targetApp = args.app
         guard let capture = CaptureMode.resolve(args.options["capture"], targetApp: args.app) else {
             fail("unknown capture '\(args.options["capture"] ?? "")' (screen|app)")
@@ -33,10 +31,6 @@ enum Connect {
         if let c = args.options["confirm"] { cfg.autoConfirm = (c == "yes") }
         cfg.flyToTargets = args.flags.contains("overlay")
         if let i = args.options["interrupt-on-input"] { cfg.interruptOnUserInput = (i == "yes") }
-        if let t = args.options["pointer-tolerance"] {
-            guard let tol = PointerTolerance(rawValue: t) else { fail("--pointer-tolerance takes sensitive, standard or assistive") }
-            cfg.pointerTolerance = tol
-        }
         cfg.speakLive = args.flags.contains("speak")
         cfg.sendsMicrophone = false  // this client never opens the microphone (public #1182)
         // --tts system|openai|off: speak `say` lines (off by default here).

@@ -13,7 +13,7 @@ from contextlib import asynccontextmanager
 import pytest
 
 from freefall import draw
-from freefall.brain.prompt import DRAW_SECTION, DRAW_VISIBLE_NOTE, GUIDE_PROMPT, GUIDE_PROMPT_V1, system_prompt
+from freefall.brain.prompt import DRAW_SECTION, DRAW_VISIBLE_NOTE, system_prompt
 from freefall.commands import (
     ELEMENT_REF_VERBS,
     GUIDE_VERBS,
@@ -28,8 +28,7 @@ from freefall.config import Config
 from freefall.providers.fake import FakeProvider
 from freefall.server import Hub
 
-from brain_host import as_brain_host
-from test_elements import FIELD, RESULT, SEARCH, SEND, W, H, payload, table
+from test_elements import FIELD, SEARCH, SEND, W, H, table
 from test_server import frame, send, until
 from ws_test_server import socket_dir, ws_connection
 
@@ -281,45 +280,33 @@ def test_repeated_draw_feedback_is_dropped():
 # ----------------------------------------------------------------- prompts
 def test_prompts_offer_drawing_only_to_clients_that_draw():
     assert DRAW_SECTION in system_prompt() and DRAW_SECTION not in system_prompt(draw=False)
-    # The Mac wording: the guide prompts name the client's OS (None: the brain's own).
-    guide = system_prompt(guide=True, platform="macos")
-    assert guide == GUIDE_PROMPT and 'answer "text"' in guide and "Start with answer" in guide
-    assert system_prompt(guide=True, draw=False, platform="macos") == GUIDE_PROMPT_V1
     assert DRAW_VISIBLE_NOTE in system_prompt(draw_visible=True) and DRAW_VISIBLE_NOTE not in system_prompt()
     assert DRAW_VISIBLE_NOTE not in system_prompt(draw=False, draw_visible=True)
-    assert "box #N" in system_prompt(guide=True, elements=True) and "box #N" not in system_prompt(
-        guide=True, draw=False, elements=True
-    )
 
 
 def test_prompts_keep_replies_concise_voice_aware_and_single_line_type():
-    acting = system_prompt(platform="macos")
+    acting = system_prompt()
     assert "at most 2 short plain sentences" in acting
     assert "microphone transcription" in acting
     assert "never put \\n at the end" in acting
     assert "press return" in acting
     assert 'with say "...", then done.' in DRAW_SECTION
     assert "Never emit both answer and say" in DRAW_SECTION
-    for guide in (system_prompt(guide=True, platform="macos"), system_prompt(guide=True, draw=False, platform="macos")):
-        assert "microphone transcription" in guide
-    assert "at most 2 short plain sentences" in system_prompt(guide=True, platform="macos")
 
 
 def test_macos_prompt_keeps_visible_browser_and_opens_urls_directly():
-    prompt = system_prompt(platform="macos", app_client=True)
+    prompt = system_prompt()
     assert 'ALWAYS use open "https://..." directly' in prompt
     assert 'do NOT emit open "Safari" or switch browsers' in prompt
     assert "Do not type URLs or press Return." in prompt
 
 
 def test_wire_gate_ask_sanitizes_multiline_summary(monkeypatch):
-    from brain_host import as_brain_host
 
     from freefall.commands import parse_line
     from freefall.safety.gate import Verdict
     from freefall.server.dispatch import WireGate
 
-    as_brain_host(monkeypatch, "macos")
     captured = {}
 
     class FakeSession:
@@ -348,7 +335,7 @@ def test_wire_gate_ask_sanitizes_multiline_summary(monkeypatch):
 
 # ----------------------------------------------------------------- server
 @asynccontextmanager
-async def client(mode="guide", capabilities=("ax.query", "ax.elements", "draw", "draw.visible"), target="FixtureApp"):
+async def client(mode="dry-run", capabilities=("ax.query", "ax.elements", "draw", "draw.visible"), target="FixtureApp"):
     hub = Hub(Config(provider="fake", decider="fake", stt="fake:search"))
     with socket_dir() as tmp:
         async with ws_connection(hub.websocket, tmp + "/ws") as ws:
@@ -382,81 +369,30 @@ async def answer_all(ws, n, results=None):
     return lines
 
 
-def test_guide_answers_in_writing_and_draws(monkeypatch):
-    as_brain_host(monkeypatch, "macos")
-    planner = FakeProvider(
-        script=[
-            'answer "## Search\\n1. Type in the field\\n2. Click Search"\nstep 1 #1 "Type"\nbox #2 "Then this" @go\nclick 30 20\n'
-            "pen 10 40 30 0 speed=fast\n",
-        ]
-    )
-    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
-
-    async def run():
-        async with client() as (ws, s):
-            await send(ws, "ax.elements", **payload(FIELD, SEARCH, SEND, RESULT))
-            await asyncio.sleep(0.05)
-            await send(ws, "input.text.append", text="how do I search")
-            lines = await answer_all(ws, 4)
-            await until(ws, "task.updated", state="done")
-            assert lines == [
-                'answer "## Search\\n1. Type in the field\\n2. Click Search"',
-                'step 1 #1 "Type"',
-                'box #2 "Then this" @go',
-                "pen 10 40 30 0 speed=1600",
-            ]
-            assert not s.acted  # the click was refused in Guide, nothing acted
-            prompt = planner.calls[0]["messages"][0].content
-            assert "Start with answer" in prompt and DRAW_VISIBLE_NOTE in prompt
-            # The written answer is the guide history's answer.
-            assert "Type in the field" in s.guide_history[-1][1]
-
-    asyncio.run(run())
-
-
-def test_a_client_without_draw_gets_only_v1_lines(monkeypatch):
-    as_brain_host(monkeypatch, "macos")
-    planner = FakeProvider(script=['box 4 10 80 16 "Here"\ncircle 40 18 12\nsay "done"\n'])
-    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
-
-    async def run():
-        async with client(capabilities=("ax.query",), target=None) as (ws, s):
-            await send(ws, "input.text.append", text="where is it")
-            lines = await answer_all(ws, 2)
-            await until(ws, "task.updated", state="done")
-            assert lines == ["circle 40 18 12", 'say "done"']
-            prompt = planner.calls[0]["messages"][0].content
-            assert prompt == GUIDE_PROMPT_V1 or prompt.startswith(GUIDE_PROMPT_V1[:200])
-
-    asyncio.run(run())
-
-
 def test_a_refused_drawing_does_not_stop_the_run(monkeypatch):
-    as_brain_host(monkeypatch, "macos")
-    planner = FakeProvider(script=['box 4 10 80 16 "Password"\nbox 4 40 20 20\nsay "ok"\n'])
+    planner = FakeProvider(script=['box 4 10 80 16 "Password"\nbox 4 40 20 20\nsay "ok"\ndone "ok"\n'])
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
 
     async def run():
         async with client(target=None) as (ws, s):
             await send(ws, "input.text.append", text="show me")
             lines = await answer_all(
-                ws, 3, results={'box 4 10 80 16 "Password"': "draw_secure_field: never drawn over a password field"}
+                ws, 4, results={'box 4 10 80 16 "Password"': "draw_secure_field: never drawn over a password field"}
             )
             await until(ws, "task.updated", state="done")
-            assert lines == ['box 4 10 80 16 "Password"', "box 4 40 20 20", 'say "ok"']
+            assert lines == ['box 4 10 80 16 "Password"', "box 4 40 20 20", 'say "ok"', 'done "ok"']
 
     asyncio.run(run())
 
 
 def test_over_the_limit_lines_never_reach_the_client(monkeypatch):
-    as_brain_host(monkeypatch, "macos")
-    planner = FakeProvider(script=["".join(f"box 1 1 5 5 @k{i} keep\n" for i in range(10)) + 'say "ok"\n'])
+    planner = FakeProvider(script=["".join(f"box 1 1 5 5 @k{i} keep\n" for i in range(10)) + 'say "ok"\ndone "ok"\n'])
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
 
     async def run():
         async with client(target=None) as (ws, s):
             await send(ws, "input.text.append", text="mark them")
-            lines = await answer_all(ws, 9)  # 8 kept boxes, then say
+            lines = await answer_all(ws, 10)  # 8 kept boxes, say, then done
             await until(ws, "task.updated", state="done")
             assert lines[:8] == [f"box 1 1 5 5 @k{i} keep" for i in range(8)] and lines[8] == 'say "ok"'
 
@@ -468,7 +404,6 @@ async def draw_event(ws, **data):
 
 
 def test_draw_events_become_feedback(monkeypatch):
-    as_brain_host(monkeypatch, "macos")
     planner = FakeProvider(script=["box 4 10 80 16 @a keep\ninspect 0 0 10 10\n", 'say "ok"\n'])
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
 

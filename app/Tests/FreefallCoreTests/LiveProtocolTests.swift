@@ -42,14 +42,9 @@ import Testing
         #expect(LiveProviders.forApp("gemini-live:gemini-4-live") == "gemini-live:gemini-4-live")
     }
 
-    @Test func defaultIsGeminiLive1AndDuplexIsAChoice() {
+    @Test func defaultIsGeminiLive1AndDuplexIsNotEnabled() {
         #expect(LiveProviders.appDefault == "gemini-live:gemini-live-1")
-        #expect(LiveProviders.forApp("gemini-duplex:gemini-live-duplex-1") == "gemini-duplex:gemini-live-duplex-1")
-        // The full-duplex model goes to Google like the other Gemini Live models.
-        #expect(Disclosure.recipients(provider: "Anthropic", liveProvider: "gemini-duplex:gemini-live-duplex-1", openAIKey: false)
-            == ["Anthropic", "Google"])
-        #expect(BrainLaunch.brainKeyAccounts(provider: "Demo", liveProvider: "gemini-duplex:gemini-live-duplex-1")
-            == ["GEMINI_API_KEY", "OPENAI_API_KEY"])
+        #expect(LiveProviders.forApp("gemini-duplex:gemini-live-duplex-1") == LiveProviders.appDefault)
     }
 
     @Test func readsTheSpeechModelTool() {

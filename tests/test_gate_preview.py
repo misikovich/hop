@@ -5,14 +5,12 @@ never reaches the client."""
 import asyncio
 import json
 
-from brain_host import as_brain_host
 from test_server import ack, client, send
 
 from freefall.providers.fake import FakeProvider
 
 
 def planner(monkeypatch, *lines):
-    as_brain_host(monkeypatch, "macos")
 
     class Planner(FakeProvider):
         async def stream(self, *a, **kw):
@@ -80,12 +78,13 @@ def test_a_declined_line_shows_its_target_but_never_reaches_the_client(monkeypat
     async def risky(self, cmd, frame=None, context="", under="", targets=(), held=(), app=None):
         return Verdict("confirm", "risk 0.90 >= 0.6", 0.9)
 
-    from freefall.server import dispatch
+    from freefall.server import dispatch, session as session_mod
 
     monkeypatch.setattr(SafetyGate, "assess", risky)
     # This planner stands in for a real model: Background asks before a
     # risky click, where dry-run would only record that it would ask.
-    monkeypatch.setattr(dispatch, "SCRIPTED_VENDORS", set())
+    monkeypatch.setattr(dispatch, "scripted", lambda spec: False)
+    monkeypatch.setattr(session_mod, "scripted", lambda spec: False)
     planner(monkeypatch, "click 4 6", 'done "ok"')
     seen, acted = asyncio.run(run_task("background", approve=False))
     kinds = [e["type"] for e in seen]
@@ -105,7 +104,6 @@ def withdrawn(seen):
 
 def turns(monkeypatch, *replies):
     """A planner that writes `replies[i]` on turn i, then only `done`."""
-    as_brain_host(monkeypatch, "macos")
     calls = []
 
     class Planner(FakeProvider):

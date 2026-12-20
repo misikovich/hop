@@ -14,7 +14,8 @@ NO_ACCESS = "frame held: Accessibility is off, so password fields cannot be hidd
 
 
 async def state(ws, **extra):
-    await send(ws, "client.state", held=[], frontmost_app=None, pointer={"x": 1, "y": 1}, **extra)
+    held = extra.pop("held", [])
+    await send(ws, "client.state", held=held, frontmost_app=None, pointer={"x": 1, "y": 1}, **extra)
     await asyncio.sleep(0.05)
 
 
@@ -88,27 +89,11 @@ def test_live_acts_on_nothing_while_frames_are_held():
     asyncio.run(run())
 
 
-@pytest.mark.parametrize(
-    "op, args", [("observe", {}), ("act", {"lines": ["click 10 10"]}), ("decide", {"questions": ["is it saved?"]})]
-)
-def test_mcp_shows_judges_and_acts_on_nothing_while_frames_are_held(op, args):
-    async def run():
-        async with client("background", target_app="FixtureApp") as (ws, s):
-            await state(ws, frames_held=HELD, frames_held_since=1.0)
-            with pytest.raises(ValueError, match="held: the app is not sending the screen"):
-                await s.call(op, **args)
-
-    asyncio.run(run())
-
-
 def test_a_malformed_hold_rejects_the_whole_report():
     async def run():
-        async with client("drive", drive_consent=True) as (ws, s):
-            assert s.consent
-            # The same report withdraws Drive consent; it is refused as a whole,
-            # so nothing in it is half applied.
-            await state(ws, frames_held=12, drive_consent=False)
-            assert s.frames_held is None and s.consent and s.state.get("drive_consent") is not False
+        async with client("background") as (ws, s):
+            await state(ws, frames_held=12, held=["shift"])
+            assert s.frames_held is None
 
     asyncio.run(run())
 

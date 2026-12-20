@@ -12,17 +12,13 @@ def test_optional_default_config_files_may_be_absent(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("kind", ["missing", "directory", "malformed"])
-def test_doctor_reports_explicit_config_errors_before_checking_permissions(kind, tmp_path, monkeypatch, capsys):
+def test_doctor_reports_explicit_config_errors(kind, tmp_path, capsys):
     path = tmp_path / "freefall.toml"
     if kind == "directory":
         path.mkdir()
     elif kind == "malformed":
         path.write_text("provider = [", encoding="utf-8")
 
-    def unexpected_permission_check():
-        pytest.fail("an invalid explicit config must stop before permission checks")
-
-    monkeypatch.setattr("freefall.cli._perm_checks", unexpected_permission_check)
     assert main(["doctor", "--config", str(path)]) == 2
     captured = capsys.readouterr()
     assert str(path) in captured.err
@@ -47,8 +43,6 @@ def test_explicit_config_expands_home(monkeypatch, tmp_path):
         ("FREEFALL_MAX_TURNS", "abc", "must be an integer"),
         ("FREEFALL_MAX_TURNS", "", "must be an integer"),
         ("FREEFALL_MAX_TURNS", "3.5", "must be an integer"),
-        ("FREEFALL_POINTER_MAX_PRESSES", "notanint", "must be an integer"),
-        ("FREEFALL_POINTER_MAX_SECONDS", "soon", "must be a number"),
     ],
 )
 def test_invalid_numeric_env_raises_config_error(env_name, bad_value, expected, monkeypatch, tmp_path):
@@ -58,7 +52,7 @@ def test_invalid_numeric_env_raises_config_error(env_name, bad_value, expected, 
         config.load_config()
 
 
-@pytest.mark.parametrize("argv", [["doctor"], ["run", "--dry-run", "--text", "hi"], ["serve"]])
+@pytest.mark.parametrize("argv", [["doctor"], ["serve"]])
 def test_cli_exits_2_on_invalid_numeric_env(argv, monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(config, "CONFIG_PATHS", [tmp_path / "absent.toml"])
     monkeypatch.setenv("FREEFALL_FPS", "four")

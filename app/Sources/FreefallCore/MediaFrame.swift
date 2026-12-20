@@ -28,17 +28,28 @@ public struct MediaFrame: Equatable, Sendable {
         self.payload = payload
     }
 
-    /// One message carrying a screen frame and its metadata (kind 4), so the
-    /// brain has `captured`, `display`, `changed_rect` and the rest the
-    /// moment the pixels arrive — no second event, no wait for it.
-    public static func screen(ts: Double, seq: UInt32, jpeg: Data, meta: FrameMeta) -> MediaFrame? {
-        guard let metaData = try? JSONEncoder().encode(meta) else { return nil }
-        var payload = Data(capacity: 4 + metaData.count + jpeg.count)
+    private static let metaEncoder: JSONEncoder = {
+        let e = JSONEncoder()
+        e.outputFormatting = .sortedKeys
+        return e
+    }()
+
+    /// Encode a complete kind-4 screen wire frame in a single buffer allocation
+    /// (13-byte header + 4-byte meta length + meta JSON + JPEG) to avoid copying
+    /// the JPEG payload twice.
+    public static func encodedScreen(ts: Double, seq: UInt32, jpeg: Data, meta: FrameMeta) -> Data? {
+        guard let metaData = try? Self.metaEncoder.encode(meta) else { return nil }
+        var out = Data(capacity: Self.headerSize + 4 + metaData.count + jpeg.count)
+        out.append(Kind.jpegMeta.rawValue)
+        var tsBits = ts.bitPattern.bigEndian
+        withUnsafeBytes(of: &tsBits) { out.append(contentsOf: $0) }
+        var seqBE = seq.bigEndian
+        withUnsafeBytes(of: &seqBE) { out.append(contentsOf: $0) }
         var length = UInt32(metaData.count).bigEndian
-        withUnsafeBytes(of: &length) { payload.append(contentsOf: $0) }
-        payload.append(metaData)
-        payload.append(jpeg)
-        return MediaFrame(kind: .jpegMeta, ts: ts, seq: seq, payload: payload)
+        withUnsafeBytes(of: &length) { out.append(contentsOf: $0) }
+        out.append(metaData)
+        out.append(jpeg)
+        return out
     }
 
     public func encoded() -> Data {

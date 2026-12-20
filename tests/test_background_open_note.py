@@ -17,7 +17,6 @@ from io import BytesIO
 import pytest
 from PIL import Image
 
-from brain_host import as_brain_host
 from freefall.config import Config
 from freefall.server import Hub
 from freefall.server.session import HEADER
@@ -53,7 +52,6 @@ async def send(ws, kind, **data):
 async def run(mode, observed, monkeypatch):
     """One task: the model opens Safari, then says done. The client answers
     the open with `observed`. Returns what the model was told each turn."""
-    as_brain_host(monkeypatch, "macos")
     planner = Planner(['open "Safari"\n', 'done "Safari is open"\n'])
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *a, **k: planner)
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")  # never used: the stub plans
@@ -76,8 +74,7 @@ async def run(mode, observed, monkeypatch):
                 ws,
                 "session.create",
                 mode=mode,
-                modes=["dry-run", "background", "drive"],
-                drive_consent=True,
+                modes=["dry-run", "background"],
                 **owner_fields(),
                 displays=[dict(id=7, width_pt=64, height_pt=48, scale=2, origin=[0, 0])],
             )
@@ -120,7 +117,6 @@ def test_background_open_says_the_app_stays_behind_and_keys_go_to_it(monkeypatch
 @pytest.mark.parametrize(
     "mode, observed",
     [
-        ("drive", {"via": "workspace", "open": "app", "opened_app": "Safari"}),  # Drive brings it forward
         ("background", {"via": "workspace", "open": "folder"}),  # a folder names no app for keys
         ("background", {"via": "workspace", "open": "url"}),
         ("background", {"via": "workspace"}),  # an older client that does not say what it opened

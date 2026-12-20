@@ -9,7 +9,6 @@ against the deny and agent rules when Return goes down. It only escalates."""
 import asyncio
 
 import pytest
-from brain_host import as_brain_host
 
 from freefall.commands import parse_line
 from freefall.safety import gate
@@ -53,16 +52,9 @@ def run(lines, platform="macos", **kw):
     ],
 )
 def test_a_command_typed_in_pieces_is_checked_on_return(monkeypatch, lines, verdict):
-    as_brain_host(monkeypatch, "macos")
     _, out = run(lines)
     action, reason = out[-1]
     assert action == verdict and reason.endswith(TYPED_LINE_NOTE), out
-
-
-def test_windows_shell_rules_see_the_whole_line(monkeypatch):
-    as_brain_host(monkeypatch, "windows")
-    _, out = run(['type "de"', 'type "l /f /s /q *"', "press return"], platform="windows")
-    assert out[-1][0] == "deny", out
 
 
 @pytest.mark.parametrize(
@@ -77,13 +69,11 @@ def test_windows_shell_rules_see_the_whole_line(monkeypatch):
     ],
 )
 def test_ordinary_lines_do_not_change(monkeypatch, lines):
-    as_brain_host(monkeypatch, "macos")
     _, out = run(lines)
     assert not any(r.endswith(TYPED_LINE_NOTE) for _, r in out), out
 
 
 def test_deny_holds_with_confirmations_off_and_confirm_turns_into_allow(monkeypatch):
-    as_brain_host(monkeypatch, "macos")
     _, out = run(['type "freefall run "', 'type "--yes-live"', "press return"], confirmations=False)
     assert out[-1][0] == "deny", out
     _, out = run(['type "freefall run "', 'type "--live"', "press return"], confirmations=False)
@@ -91,7 +81,6 @@ def test_deny_holds_with_confirmations_off_and_confirm_turns_into_allow(monkeypa
 
 
 def test_it_only_escalates(monkeypatch):
-    as_brain_host(monkeypatch, "macos")
     g = SafetyGate(platform="macos")
     g.typed_line = "freefall run --live"
     cmd = parse_line("press return")
@@ -103,7 +92,6 @@ def test_it_only_escalates(monkeypatch):
 
 def test_checking_twice_is_the_same(monkeypatch):
     # The server's gate runs ordered_verdict before its own finalize does.
-    as_brain_host(monkeypatch, "macos")
     g = SafetyGate(platform="macos")
     g.typed_line = "su"
     cmd = parse_line('type "do ls\\n"')
@@ -113,7 +101,6 @@ def test_checking_twice_is_the_same(monkeypatch):
 
 
 def test_a_line_that_does_not_run_is_not_part_of_the_line(monkeypatch):
-    as_brain_host(monkeypatch, "macos")
     g = SafetyGate(platform="macos", live=True)  # no confirm callback: every ask is a no
     asyncio.run(g.finalize(parse_line('type "freefall run "'), Verdict("confirm", "x")))
     assert g.typed_line == ""
@@ -123,7 +110,6 @@ def test_a_line_that_does_not_run_is_not_part_of_the_line(monkeypatch):
 
 
 def test_a_line_over_the_cap_asks_on_return(monkeypatch):
-    as_brain_host(monkeypatch, "macos")
     g = SafetyGate(platform="macos")
     for _ in range(TYPED_LINE_CAP // 1000 + 1):
         asyncio.run(g.finalize(parse_line('type "' + "a" * 1000 + '"'), Verdict("allow")))
@@ -154,7 +140,6 @@ def test_line_after():
     ],
 )
 def test_control_m_and_j_run_the_line(monkeypatch, lines):
-    as_brain_host(monkeypatch, "macos")
     _, out = run(lines)
     assert out[-1][0] == "deny" and out[-1][1].endswith(TYPED_LINE_NOTE), out
 
@@ -162,7 +147,6 @@ def test_control_m_and_j_run_the_line(monkeypatch, lines):
 def test_typing_under_a_held_control_adds_no_text(monkeypatch):
     # Each character is a chord, not text: `hold ctrl`, `type "a"` is
     # Control+A (start of line), and Control+M ends the line.
-    as_brain_host(monkeypatch, "macos")
     g, _ = run(['type "ls"', "hold ctrl", 'type "a"'])
     assert g.typed_line == "ls"
     g, _ = run(['type "ls"', "hold ctrl", 'type "m"', "release ctrl", 'type "x"'])
@@ -179,7 +163,6 @@ def test_typing_under_a_held_control_adds_no_text(monkeypatch):
     ],
 )
 def test_a_continued_line_is_read_as_the_shell_joins_it(monkeypatch, lines):
-    as_brain_host(monkeypatch, "macos")
     _, out = run(lines)
     assert "deny" in [a for a, _ in out], out
 
@@ -197,11 +180,9 @@ def test_the_line_spans_the_session_not_one_gate(monkeypatch):
     """Every task, MCP act and Live act builds a new gate. Before, typing
     "su" in one act and "do ls" plus Return in the next passed."""
     from freefall.config import Config
-    from freefall.decide.fake import FakeDecider
+    from decide_stub import FakeDecider
     from freefall.server.dispatch import WireGate
     from freefall.server.session import Session
-
-    as_brain_host(monkeypatch, "macos")
 
     async def go():
         s = Session(Config(decider="fake"))

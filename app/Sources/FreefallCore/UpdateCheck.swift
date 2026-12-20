@@ -239,10 +239,14 @@ public enum UpdateCheck {
                 for (d, t) in found { progress(d, t) }
             }
             err.fileHandleForReading.readabilityHandler = { h in lines(h.availableData, flush: false) }
+            let done = DispatchSemaphore(value: 0)
+            p.terminationHandler = { _ in done.signal() }
             do { try p.run() } catch { return nil }
-            let deadline = Date().addingTimeInterval(timeout)
-            while p.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
-            if p.isRunning { p.terminate(); p.waitUntilExit(); return nil }
+            if done.wait(timeout: .now() + timeout) == .timedOut {
+                p.terminate()
+                p.waitUntilExit()
+                return nil
+            }
             p.waitUntilExit()
             out.fileHandleForReading.readabilityHandler = nil
             err.fileHandleForReading.readabilityHandler = nil

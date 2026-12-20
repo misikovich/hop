@@ -129,9 +129,6 @@ import Testing
         #expect(MicrophoneChoice.resolve(uid: nil, in: devices) == nil)
         #expect(MicrophoneChoice.resolve(uid: "USB-1", in: devices)?.id == 77)
         #expect(MicrophoneChoice.resolve(uid: "gone", in: devices) == nil)
-        #expect(MicrophoneChoice.label(uid: nil, in: devices) == "System default")
-        #expect(MicrophoneChoice.label(uid: "USB-1", in: devices) == "Studio Mic")
-        #expect(MicrophoneChoice.label(uid: "gone", in: devices).contains("system default"))
     }
 
     // MARK: Answer text

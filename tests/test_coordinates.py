@@ -13,8 +13,7 @@ import pytest
 from freefall.brain import Brain, BrainConfig, system_prompt
 from freefall.capture.ring import FrameRing
 from freefall.clock import SessionClock
-from freefall.act.executor import Executor
-from freefall.act.quartz import DryRunBackend
+from dryrun_stub import DryRunBackend, Executor
 from freefall.commands import (
     NORM1000,
     PIXELS,
@@ -26,20 +25,19 @@ from freefall.commands import (
     parse_line,
 )
 from freefall.config import Config
-from freefall.decide.fake import FakeDecider
+from decide_stub import FakeDecider
 from freefall.providers import get_provider
 from freefall.providers.fake import FakeProvider
 from freefall.safety.gate import SafetyGate
 from freefall.safety.killswitch import KillSwitch
 from freefall.types import Frame
-from brain_host import as_brain_host
 
 
 @pytest.fixture(autouse=True)
 def _mac_brain(monkeypatch):
+    pass
     # The gates in this file name macOS: the brain reads key names like a Mac
     # on every runner (tests/conftest.py).
-    as_brain_host(monkeypatch, "macos")
 
 
 def one(text, w, h, space=NORM1000):
@@ -177,7 +175,6 @@ def test_provider_conventions():
     assert coordinate_space(get_provider("openrouter:anthropic/claude-haiku-5-5", cfg)) == PIXELS
     assert coordinate_space(get_provider("ollama:qwen2.5vl", cfg)) == PIXELS
     assert coordinate_space(get_provider("deepseek:deepseek-flash", cfg)) == NORM1000
-    assert coordinate_space(get_provider("gemini-computer-use:gemini-3-computer-use", cfg)) == PIXELS
     assert coordinate_space(FakeProvider()) == PIXELS
     # Config override wins; "auto" defers to the provider.
     gem = get_provider("openrouter:google/gemini-3.1-flash-lite", cfg)
@@ -210,11 +207,7 @@ def test_prompt_names_the_grid_only_for_grid_models():
     assert "0-1000 grid" not in system_prompt(PIXELS)
 
 
-def test_prompt_uses_menus_by_keyboard_and_its_keys_parse(monkeypatch):
-    from types import SimpleNamespace
-    from freefall import platforms
-
-    monkeypatch.setattr(platforms, "sys", SimpleNamespace(platform="darwin"))
+def test_prompt_uses_menus_by_keyboard_and_its_keys_parse():
     for space in (PIXELS, NORM1000):
         assert "never by clicking the menu bar" in system_prompt(space)
     for line in ("press cmd+shift+/", "press cmd+,", "press down", "press return"):

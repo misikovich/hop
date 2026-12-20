@@ -43,12 +43,7 @@ on one side and not here fails the tests.
 
 ## Rules every client keeps
 
-- Dry-run is the default mode: plan every event, post nothing.
-- Guide mode never acts: the client itself refuses every input-posting line
-  (click, press, type, element lines) in a guide session, whatever the brain sends.
-- `session.create.platform` (`macos`, `windows`, `linux`; absent: the brain
-  assumes its own OS) tells the brain which keyboard to plan for: ctrl
-  shortcuts on Windows and Linux, where `cmd` is the Windows or Super key.
+- Dry-run is available internally for self-test and History replay; Hop operates in Background mode.
 - Full-screen capture is the default; Private mode binds to one app instance
   (pid plus start time) and fails closed (no window, no frame; a foreign frame
   or a reused pid stops capture for good).

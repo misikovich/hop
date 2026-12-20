@@ -1,4 +1,5 @@
 import AppKit
+import FreefallClient
 import FreefallCore
 import SwiftUI
 

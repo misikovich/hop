@@ -64,7 +64,7 @@ async def replay(brain, routine: Routine) -> RunResult | None:
 
 
 def _halted(session, brain) -> bool:
-    return session.guard_tripped() or session.stopping or brain.killswitch.stopped
+    return session.stopping or brain.killswitch.stopped
 
 
 def _stopped(session, brain) -> bool:

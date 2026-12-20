@@ -50,9 +50,9 @@ def test_note_waits_for_acknowledgement(reply, status):
                 return reply
 
             s.request = request
-            result = await s.call("act", lines=['note "blue"'])
+            result = await s.live_act(['note "blue"'])
             assert result == [f'note "blue" ({status})']
-            saved = app_fields(await s.call("task_status", id=task.id))
+            saved = app_fields(s.describe(s.tasks.get(task.id)))
             assert saved["notes"] == (["existing", "blue"] if status == "ok" else ["existing"])
             assert updates(s) == ([saved] if status == "ok" else [])
             assert before == [(["existing"], [])]
@@ -71,12 +71,12 @@ def test_note_keeps_the_original_target_while_waiting(active):
                 return {"ok": True}
 
             s.request = request
-            assert await s.call("act", lines=['note "blue"']) == ['note "blue" (ok)']
+            assert await s.live_act(['note "blue"']) == ['note "blue" (ok)']
             assert s.tasks.notes() == ["blue"]
             assert s.tasks.notes(s.tasks.active().id) == []
             if first:
                 assert s.tasks.notes(first.id) == ["blue"]
-            assert updates(s) == app_fields(await s.call("tasks"))
+            assert updates(s) == app_fields([s.describe(t) for t in s.tasks.list()])
 
     asyncio.run(run())
 
@@ -93,10 +93,11 @@ def test_stop_while_a_note_is_pending():
             s.request = request
             s.tasks.add("first")
             async with asyncio.timeout(3):
-                job = asyncio.create_task(s.call("act", lines=['note "blue"']))
+                job = asyncio.create_task(s.live_act(['note "blue"']))
                 await pending.wait()
-                await s.call("stop")
-                with pytest.raises(ValueError, match="interrupted"):
+                s.job = job
+                await s.stop()
+                with pytest.raises(asyncio.CancelledError):
                     await job
             assert s.tasks.notes() == []
             assert all(update["notes"] == [] for update in updates(s))

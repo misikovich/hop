@@ -29,18 +29,9 @@ DEFAULT_KEY_ENVS: dict[str, list[str]] = {
     "gemini": ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
     "openrouter": ["OPENROUTER_API_KEY"],
     "deepseek": ["DEEPSEEK_API_KEY"],
-    "vercel": ["AI_GATEWAY_API_KEY"],
     "openai-compatible": ["OPENAI_COMPATIBLE_API_KEY"],
-    # Optional Bearer key for authenticated Ollama-compatible gateways (stock
-    # local Ollama runs without one; public #1276, #1283). Only Ollama's own
-    # variable: a key meant for another OpenAI-compatible server never goes
-    # to Ollama's address ([keys] ollama = "NAME" picks another variable).
     "ollama": ["OLLAMA_API_KEY"],
     "deepgram": ["DEEPGRAM_API_KEY"],
-    "typesafe": ["TYPESAFE_API_KEY"],
-    "dashscope": ["DASHSCOPE_API_KEY"],
-    # Bearer key of a dexter-server started with DEXTER_SERVER_KEY (optional).
-    "dexter": ["FREEFALL_DEXTER_KEY"],
 }
 
 DEFAULT_BASE_URLS: dict[str, str] = {
@@ -49,22 +40,14 @@ DEFAULT_BASE_URLS: dict[str, str] = {
     "gemini": "https://generativelanguage.googleapis.com/v1beta",
     "openrouter": "https://openrouter.ai/api/v1",
     "deepseek": "https://api.deepseek.com",
-    "vercel": "https://ai-gateway.vercel.sh/v1",
     "ollama": "http://localhost:11434/v1",
     "lmstudio": "http://localhost:1234/v1",
     "vllm": "http://localhost:8000/v1",
     "openai-compatible": "http://localhost:8000/v1",
-    # Local Whisper server for speech-to-text (README: Voice that stays on your Mac). Loopback only:
-    # audio/stt.py refuses any other host.
     "whisper-local": "http://127.0.0.1:8178/v1",
 }
 
-FREEFALL_ENVS = {
-    "FREEFALL_POINTER": "pointer",
-    "FREEFALL_DEXTER_URL": "dexter_url",
-    "FREEFALL_POINTER_GUARD_BOX": "pointer_guard_box",
-    "FREEFALL_DEXTER_ALLOW_CLEARTEXT": "dexter_allow_cleartext",
-}
+FREEFALL_ENVS: dict[str, str] = {}
 
 # A config file is a page of settings, not a data file: cap what is read so a
 # path that is a device or a runaway file cannot be pulled into memory.
@@ -100,44 +83,21 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "risk_local",
         "risk_cache",
         "confirmations",
-        # Each speculative next-turn request bills prompt tokens.
-        "speculate",
-        "speculate_max_calls",
-        # Semantic instant router adds one decider call to unmatched short text.
-        "instant_router",
-        "instant_router_timeout_s",
-        # Semantic routine matching adds one decider call when routines exist.
         "routine_router",
         "routine_router_timeout_s",
-        "drive_allowed",
-        "pointer",
-        "dexter_url",
-        "dexter_allow_cleartext",
         "codex_bin",
-        # Where the screen and the voice go: a cloned repo must not pick
-        # another company than the one the user chose.
         "provider",
         "stt",
         "stt_early",
-        # Live mode streams screen frames and the microphone to live_provider,
-        # and sends screen crops to the grounder.
         "live_provider",
         "live_warm",
         "live_warm_seconds",
         "grounder",
-        # Session logs and run records: a cloned repo must not turn logging on
-        # or point it into a folder it controls, where it could be committed.
         "data_dir",
         "runs_dir",
         "log_sessions",
-        # Which display is captured, and the frame guard's allowed box.
         "display",
-        "pointer_guard_box",
-        # Per-app notes go into the planner prompt: a user who turned them off
-        # keeps them off whatever a cloned repo says.
         "app_notes",
-        # Sent as-is to OpenAI-compatible servers: on a paid endpoint a higher
-        # effort bills more reasoning tokens, so a cloned repo may not raise it.
         "reasoning_effort",
     }
 )
@@ -227,18 +187,7 @@ class Config:
     # this are downscaled for the model (fewer vision tokens), and pixel
     # commands/element centres are scaled back to the captured frame. 0: off.
     planner_max_edge: int = 1024
-    # Speculative next-turn prefill: while the screen reacts to an action,
-    # start the next planner request on the newest frame; it is used only when
-    # the exact next prompt, frame and images match (otherwise closed unused).
-    # Each discarded request bills prompt tokens; max_calls caps them per run.
-    speculate: bool = True
-    speculate_max_calls: int = 2
-    # Semantic instant-command router: one fast decider call for short requests
-    # the instant grammar did not match. Opt-in because it adds a model call.
-    instant_router: bool = False
-    instant_router_timeout_s: float = 0.8
-    # Semantic routine matching: when this client registered routines, one
-    # fast decider call can map a natural request to a routine to replay.
+    # Semantic routine matching: one fast decider call can map a natural request to a routine.
     routine_router: bool = True
     routine_router_timeout_s: float = 0.8
     app_response_timeout_s: float = 1.5
@@ -267,31 +216,8 @@ class Config:
     # that started this brain can turn it off per session (session.create
     # `confirmations: false`); other clients can only turn it on.
     confirmations: bool = True
-    # Providers and deciders an MCP caller (freefall_run_task) or the client's
-    # live.start may choose besides `provider`, `decider` and `live_provider`
-    # (safety/egress.py). Local ones are always allowed. An entry without a
-    # model ("openrouter") allows any model of that vendor.
     allowed_providers: list[str] = field(default_factory=list)
     allowed_deciders: list[str] = field(default_factory=list)
-    # Drive mode (real mouse and keyboard) for clients other than the app
-    # that started this brain. Off: their drive_consent is ignored. The app
-    # that started the brain sets it per session (public #958).
-    drive_allowed: bool = False
-
-    # pointer lane: the planner writes `point "Click the Apply button"` and a
-    # pointer model does the mouse work. Off unless set. FREEFALL_POINTER and
-    # FREEFALL_DEXTER_URL set these from the environment.
-    pointer: str = ""  # "" | "dexter" | "dexter:ws://host:port/ws"
-    dexter_url: str = ""
-    pointer_max_seconds: float = 20.0
-    # When the screen does not show the effect, Dexter presses again. Cap it.
-    pointer_max_presses: int = 2
-    # "x0,y0,x1,y1" in frame pixels (with a target app the frame is the app
-    # crop, so these are crop-relative): refuse any frame lit outside this box
-    # (privacy.check). For benches and tests against one fixture app.
-    pointer_guard_box: str = ""
-    # ws:// to a host that is not this Mac is refused unless this is set.
-    dexter_allow_cleartext: bool = False
 
     # voice
     stt: str = "openai:gpt-4o-mini-transcribe"  # "whisper-local" keeps the audio on this Mac
@@ -305,9 +231,9 @@ class Config:
     # computer; "on": any vendor (a cloud service may be called twice); "off".
     stt_early: str = "auto"
 
-    # live mode (README: Live mode)
+    # live mode (GUIDE.md)
     live_provider: str = "gemini-live:gemini-live-1"
-    grounder: str = "gemini-computer-use:gemini-3.5-flash-lite"  # "" = AX only
+    grounder: str = "gemini:gemini-3.5-flash-lite"  # "" = AX only
     live_silence_ms: int = 300  # end-of-speech silence before the live model answers
     # Open the live provider's session when a client that supports Live
     # connects, so turning Live on starts the agent without a connection /
@@ -560,34 +486,13 @@ def _only_adds_exclusions(cfg: Config, data: dict[str, Any]) -> dict[str, Any]:
 # Vendors that route to another company's model: the company is the model's
 # prefix ("openrouter:google/..." goes to Google, "openrouter:anthropic/..."
 # to Anthropic), so the vendor alone does not say who gets the screen.
-ROUTING_VENDORS = frozenset({"openrouter", "vercel"})
-# Specs that wrap another spec: "structured:<provider spec>", "jev:openrouter:<model>".
-WRAPPING_VENDORS = {"structured": "structured", "jev": "jev", "typesafe": "jev"}
-# Composite deciders: "composite:<primary>|<fallback>[|...]".
-COMPOSITE_DECIDER_VENDORS = frozenset({"composite", "cascade"})
-
-
-def composite_parts(spec: str) -> list[str] | None:
-    """The primary and fallback decider specs of a composite spec, or None.
-
-    A composite needs at least two non-empty parts separated by `|`:
-    `composite:jev:openrouter:typesafe/jev-1.14|openai:gpt-6-luna`.
-    """
-    vendor, rest = split_spec(spec)
-    if vendor not in COMPOSITE_DECIDER_VENDORS:
-        return None
-    parts = [part.strip() for part in rest.split("|")]
-    return parts if len(parts) >= 2 and all(parts) else None
+ROUTING_VENDORS = frozenset({"openrouter"})
+WRAPPING_VENDORS: dict[str, str] = {}
 
 
 def _service(spec: str) -> tuple[str, ...]:
-    """Who receives the screen for `spec`: equal for two specs only when they
-    reach the same company. A self-hosted server (ollama, lmstudio, vllm,
-    openai-compatible) or a direct vendor (openai, anthropic) is its vendor."""
+    """Who receives the screen for `spec`: equal only when reaching the same company."""
     vendor, rest = split_spec(spec)
-    if vendor in WRAPPING_VENDORS:
-        inner = _service(rest) if ":" in rest else ()
-        return (WRAPPING_VENDORS[vendor], *inner)
     if vendor in ROUTING_VENDORS:
         company, sep, _ = rest.partition("/")
         return (vendor, company.strip().lower() if sep else rest.strip().lower())
@@ -683,13 +588,6 @@ def load_config(
         )
     if not math.isfinite(cfg.live_warm_seconds) or cfg.live_warm_seconds < 0:
         raise ConfigError("live_warm_seconds must be 0 (off) or more (check FREEFALL_LIVE_WARM_SECONDS)")
-    if not 0 <= cfg.speculate_max_calls <= 100:
-        raise ConfigError("speculate_max_calls must be between 0 and 100 (check FREEFALL_SPECULATE_MAX_CALLS)")
-    if not math.isfinite(cfg.instant_router_timeout_s) or not 0 < cfg.instant_router_timeout_s <= 10:
-        raise ConfigError(
-            "instant_router_timeout_s must be more than 0 and at most 10 "
-            "(check FREEFALL_INSTANT_ROUTER_TIMEOUT_S or the config file)"
-        )
     if not math.isfinite(cfg.routine_router_timeout_s) or not 0 < cfg.routine_router_timeout_s <= 10:
         raise ConfigError(
             "routine_router_timeout_s must be more than 0 and at most 10 "

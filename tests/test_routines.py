@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 import pytest
 
 from freefall.config import Config
-from freefall.decide.fake import FakeDecider
+from decide_stub import FakeDecider
 from freefall.providers.fake import FakeProvider
 from freefall.server.session import HEADER, Session
 from freefall.telemetry import read_run
@@ -208,16 +208,10 @@ def test_missing_ack_is_not_a_reason_to_repeat_an_action(tmp_path, monkeypatch):
     asyncio.run(run())
 
 
-def test_guide_target_capture_and_consent_remain_boundaries(tmp_path, monkeypatch):
+def test_target_and_capture_remain_boundaries(tmp_path, monkeypatch):
     async def run():
-        async with app(tmp_path, monkeypatch, mode="guide") as client:
+        async with app(tmp_path, monkeypatch, mode="dry-run") as client:
             await client.register()
-            with pytest.raises(ValueError):
-                await client.ask()
-            client.session.modes.add("drive")
-            with pytest.raises(ValueError, match="consent"):
-                await client.session.start("run weekly report", mode="drive", user=True)
-            client.session.mode = "dry-run"
             client.session.capture_mode = "screen"
             with pytest.raises(ValueError):
                 await client.ask()
@@ -237,7 +231,8 @@ def test_no_implicit_access_by_history_or_mcp_and_no_cross_session_catalog(tmp_p
             planner = FakeProvider(script=['done "ordinary task"'])
             monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
             assert "routine" not in await client.ask(replay=True)
-            await client.session.call("run_task", text="run weekly report", user=True)
+            client.lines.clear()
+            await client.session.start("run weekly report", user=False)
             await client.session.job
             assert len(planner.calls) == 2 and all(line.startswith("done ") for line in client.lines)
             await client.receive("routines.set", routines=[])
@@ -296,19 +291,6 @@ def test_stale_refusal_uses_the_new_frame_and_replans_instead_of_skipping(tmp_pa
             assert client.lines == ['type #1 "Jev"', 'done "checked the current screen"']
             prompt = planner.calls[0]["messages"][1].content
             assert "0 of 2 actions already completed" in prompt and "Replacement" in prompt
-
-    asyncio.run(run())
-
-
-def test_privacy_stop_does_not_dispatch_or_replan(tmp_path, monkeypatch):
-    async def run():
-        async with app(tmp_path, monkeypatch) as client:
-            from types import SimpleNamespace
-
-            await client.register()
-            client.session.frame_guard = SimpleNamespace(tripped=True)
-            assert (await client.ask())["state"] == "stopped"
-            assert not client.commands
 
     asyncio.run(run())
 

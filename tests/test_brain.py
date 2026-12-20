@@ -1,13 +1,11 @@
 import asyncio
 from unittest.mock import patch
 
-from freefall.act.ax import AXElement
-from freefall.act.executor import Executor
-from freefall.act.quartz import DryRunBackend
-from freefall.brain import Brain, BrainConfig, timing_table
+from dryrun_stub import DryRunBackend, Executor
+from freefall.brain import Brain, BrainConfig
 from freefall.capture.ring import FrameRing
 from freefall.clock import SessionClock
-from freefall.decide.fake import FakeDecider
+from decide_stub import FakeDecider
 from freefall.providers.fake import FakeProvider
 from freefall.safety.gate import SafetyGate
 from freefall.safety.killswitch import KillSwitch
@@ -65,21 +63,6 @@ def test_a_rejected_line_stops_the_rest_of_its_reply_but_not_the_run():
     assert not backend.posted
     told = "\n".join(str(m.content) for m in provider.calls[1]["messages"])
     assert "The 2 line(s) after the rejected line did not run: 'type \"hello\"'; 'done \"ok\"'" in told
-
-
-def test_target_decider_sees_the_newest_frame():
-    brain, _, _, decider = make('done "ok"\n', verify_done=False)
-    brain.cursor = lambda: (50, 30)
-    brain.ax_chain = lambda x, y: [AXElement("AXButton", "Save"), AXElement("AXWindow", "Editor")]
-    brain.transcript.append("What does this do?")
-    newest = brain.ring.push(Frame(b"new screen", 1280, 831, brain.clock.now(), display=DISPLAY))
-
-    with patch.object(decider, "decide", wraps=decider.decide) as decide:
-        asyncio.run(brain.run("Explain the control"))
-
-    decide.assert_awaited_once()
-    assert decider.calls[0]["questions"] == ["target"]
-    assert decide.await_args.kwargs["images"] == [newest]
 
 
 def test_commands_dispatch_while_model_is_still_streaming():
@@ -178,13 +161,11 @@ def test_kill_switch_stops_run():
     assert len(result.timings) < 50
 
 
-def test_step_done_verification_and_timing_table():
+def test_step_done_verification():
     brain, provider, backend, decider = make(['done "finished"\n'])
     result = asyncio.run(brain.run("t"))
     assert result.summary == "finished"
     assert any("step_done" in c["questions"] for c in decider.calls)
-    table = timing_table(result.timings)
-    assert "obs" in table and "done" in table
 
 
 def test_step_done_context_names_recent_actions():
@@ -661,7 +642,7 @@ def test_background_context_click_does_not_loop_through_wait_and_inspect():
 
 
 def test_background_failed_url_open_is_not_remembered_as_success():
-    from freefall.act.executor import ExecResult
+    from freefall.types import ExecResult
 
     brain, _, _, _ = _live('open "https://example.com/"\n', background=True)
 
@@ -745,9 +726,7 @@ def test_same_app_accepts_finder_only_for_folder_or_unspecified():
 
 
 def test_background_refusal_message_names_target_app_not_front_app(monkeypatch):
-    from brain_host import as_brain_host
 
-    as_brain_host(monkeypatch, "macos")
     brain, provider, _, _ = make(
         ['press cmd+space\ndone "x"\n', 'done "ok"\n'],
         background=True,
@@ -858,9 +837,9 @@ def test_routine_replay_rejects_mismatched_element_table():
 
 
 def test_errored_mutation_does_not_mark_turn_mutated_for_speculation():
-    from freefall.act.executor import ExecResult
+    from freefall.types import ExecResult
 
-    brain, _, _, _ = _live(["click 10 10\n", 'done "ok"\n'], speculate=True, verify_done=False)
+    brain, _, _, _ = _live(["click 10 10\n", 'done "ok"\n'], verify_done=False)
     brain.provider.supports_speculation = True
 
     async def fail_exec(cmd, frame):
@@ -871,28 +850,3 @@ def test_errored_mutation_does_not_mark_turn_mutated_for_speculation():
     brain._log = lambda t, **f: events.append((t, f))
     asyncio.run(brain.run("click once"))
     assert not any(t == "prefetch_start" for t, _ in events)
-
-
-def test_router_confidence_uses_chosen_option_probability():
-    from freefall import instant_router, routine_router
-    from freefall.decide.base import Answer
-
-    ans = Answer(
-        "q", "choice", choice="scroll_down", confidence=None, probabilities={"planner": 0.9, "scroll_down": 0.1}
-    )
-    assert instant_router._confidence(ans) == 0.1
-    assert routine_router._confidence(ans) == 0.1
-
-    class CapturingDecider:
-        def __init__(self):
-            self.options = None
-
-        async def decide(self, questions, *, text="", images=(), state=None):
-            self.options = list(questions[0].options)
-            return [Answer(questions[0].name, "choice", choice="planner", confidence=1.0)]
-
-    dec = CapturingDecider()
-    asyncio.run(instant_router.route(dec, "scroll a little", app="Notes", pointer_known=False))
-    assert "back" not in dec.options and "find_on_page" not in dec.options
-    assert "click" not in dec.options and "right_click" not in dec.options
-    assert "scroll_down" in dec.options and "undo" in dec.options

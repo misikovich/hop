@@ -190,6 +190,24 @@ public enum CommandParser {
         return out
     }
 
+    private static let cleanPrefixRe = try! NSRegularExpression(pattern: #"^(?:[-*•>]+\s*|\d+[.)]\s+|`+)"#)
+    private static let callSyntaxRe = try! NSRegularExpression(pattern: #"^([A-Za-z_]+)\((.*)\)\s*;?$"#)
+    private static let numberRe = try! NSRegularExpression(pattern: #"^-?\d+(?:\.\d+)?$"#)
+    private static let verbWordRe = try! NSRegularExpression(pattern: #"^[A-Za-z_]+"#)
+    private static let pointXYRe = try! NSRegularExpression(pattern: #"^-?\d+(?:\.\d+)?[\s,]+-?\d+(?:\.\d+)?"#)
+    private static let firstNumRe = try! NSRegularExpression(pattern: #"^-?\d"#)
+    private static let clickCountRe = try! NSRegularExpression(pattern: #"^x\d+$"#)
+    private static let elementRefRe = try! NSRegularExpression(pattern: #"^#(\d{1,6})\b"#)
+
+    private static func matchRange(_ re: NSRegularExpression, in s: String) -> Range<String.Index>? {
+        guard let m = re.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) else { return nil }
+        return Range(m.range, in: s)
+    }
+
+    private static func matches(_ re: NSRegularExpression, _ s: String) -> Bool {
+        re.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
+    }
+
     static func clean(_ line: String) -> String {
         var s = line
         for (a, b) in [("“", "\""), ("”", "\""), ("„", "\""), ("‘", "'"), ("’", "'")] {
@@ -197,13 +215,13 @@ public enum CommandParser {
         }
         s = s.trimmingCharacters(in: .whitespaces)
         // strip one prefix: bullets, "1." / "1)", or backticks
-        if let r = s.range(of: #"^(?:[-*•>]+\s*|\d+[.)]\s+|`+)"#, options: .regularExpression) {
+        if let r = matchRange(cleanPrefixRe, in: s) {
             s.removeSubrange(r)
         }
         while s.hasSuffix("`") { s.removeLast() }
         s = s.trimmingCharacters(in: .whitespaces)
         // click(10, 20) -> click 10, 20
-        if let r = s.range(of: #"^([A-Za-z_]+)\((.*)\)\s*;?$"#, options: .regularExpression), r == s.startIndex..<s.endIndex,
+        if let r = matchRange(callSyntaxRe, in: s), r == s.startIndex..<s.endIndex,
             let open = s.firstIndex(of: "("), let close = s.lastIndex(of: ")")
         {
             s = String(s[..<open]) + " " + String(s[s.index(after: open)..<close])
@@ -212,7 +230,7 @@ public enum CommandParser {
     }
 
     static func isNumber(_ t: String) -> Bool {
-        t.range(of: #"^-?\d+(?:\.\d+)?$"#, options: .regularExpression) != nil
+        matches(numberRe, t)
     }
 
     static func nums(_ tokens: [String], _ n: Int) -> [Int]? {
@@ -230,7 +248,7 @@ public enum CommandParser {
     public static func parse(_ line: String, width: Int? = nil, height: Int? = nil, index: Int = 0) -> ParsedLine? {
         let s = clean(line)
         if s.isEmpty || s.hasPrefix("#") || s.hasPrefix("//") { return nil }
-        guard let vr = s.range(of: #"^[A-Za-z_]+"#, options: .regularExpression) else { return nil }
+        guard let vr = matchRange(verbWordRe, in: s) else { return nil }
         let verbWord = String(s[vr])
         var rest = String(s[vr.upperBound...]).trimmingCharacters(in: .whitespaces)
         // \b after verb: next char must not be a word char
@@ -247,7 +265,7 @@ public enum CommandParser {
         }
 
         if verb == "ink" {
-            let sub = rest.range(of: #"^[A-Za-z_]+"#, options: .regularExpression)
+            let sub = matchRange(verbWordRe, in: rest)
             let subVerb = sub.map { DrawParser.aliases[rest[$0].lowercased()] ?? rest[$0].lowercased() } ?? ""
             guard let sr = sub, inkVerbs.contains(subVerb),
                   rest[sr.upperBound...].first.map({ !$0.isNumber && !$0.isLetter }) ?? true
@@ -265,7 +283,7 @@ public enum CommandParser {
         if verb == "point" {
             // `point X Y "label"`. The brain's pointer lane (`point "..."`)
             // never reaches the client.
-            guard let m = rest.range(of: #"^-?\d+(?:\.\d+)?[\s,]+-?\d+(?:\.\d+)?"#, options: .regularExpression) else {
+            guard let m = matchRange(pointXYRe, in: rest) else {
                 return verbWord.first?.isUppercase == true ? nil : bad("point needs X Y or #N")
             }
             let parts = rest[m].split(whereSeparator: { $0 == " " || $0 == "," || $0 == "\t" }).map(String.init)
@@ -307,7 +325,7 @@ public enum CommandParser {
         }
 
         let tokens = rest.split(whereSeparator: { $0 == " " || $0 == "," || $0 == "\t" }).map(String.init)
-        let firstIsNum = tokens.first.map { $0.range(of: #"^-?\d"#, options: .regularExpression) != nil } ?? false
+        let firstIsNum = tokens.first.map { matches(firstNumRe, $0) } ?? false
 
         switch verb {
         case "move", "double":
@@ -323,7 +341,7 @@ public enum CommandParser {
                 let tl = t.lowercased()
                 if let b = MouseButton(rawValue: tl) {
                     button = b
-                } else if tl.range(of: #"^x\d+$"#, options: .regularExpression) != nil, let n = Int(tl.dropFirst()) {
+                } else if matches(clickCountRe, tl), let n = Int(tl.dropFirst()) {
                     count = n
                 } else {
                     return bad("unknown click option '\(t)'")
@@ -407,7 +425,7 @@ extension CommandParser {
     /// `press #N`, `click #N`, `type #N "text"`, `focus #N`, `point #N` (mirror of `_element_line`).
     static func element(verb: String, verbRaw: String, verbWord: String, rest: String,
                         ok: (Command) -> ParsedLine, bad: (String) -> ParsedLine) -> ParsedLine? {
-        guard let m = rest.range(of: #"^#(\d{1,6})\b"#, options: .regularExpression),
+        guard let m = matchRange(elementRefRe, in: rest),
               let n = Int(rest[rest.index(after: m.lowerBound)..<m.upperBound])
         else {
             return verbWord.first?.isUppercase == true ? nil : bad("\(verb) needs #N (an element id from the table)")

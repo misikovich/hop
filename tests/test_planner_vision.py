@@ -9,27 +9,25 @@ from io import BytesIO
 import pytest
 from PIL import Image
 
-from freefall.act.executor import Executor
-from freefall.act.quartz import DryRunBackend
+from dryrun_stub import DryRunBackend, Executor
 from freefall.brain import Brain, BrainConfig
 from freefall.capture.ring import FrameRing
 from freefall.clock import SessionClock
 from freefall.commands import Command, parse_line, scale_from_view
-from freefall.decide.fake import FakeDecider
+from decide_stub import FakeDecider
 from freefall.elements import ElementTable
 from freefall.providers.fake import FakeProvider
 from freefall.safety.gate import SafetyGate
 from freefall.safety.killswitch import KillSwitch
 from freefall.types import DisplayGeometry, Frame
 
-from brain_host import as_brain_host
 
 DISPLAY = DisplayGeometry(1, 0, 0, 1512, 982, 2.0)
 
 
 @pytest.fixture(autouse=True)
 def _mac_brain(monkeypatch):
-    as_brain_host(monkeypatch, "macos")
+    pass
 
 
 def cmd(line, **kw):

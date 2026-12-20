@@ -177,4 +177,25 @@ import Testing
         h.record(seq: 4, ts: 2.5, changedRect: nil)  // unknown region still counts
         #expect(h.isStale(seq: 1, now: 3.0, point: (100, 100)))
     }
+
+    @Test func aCommandDeliveredAgainIsNotTakenTwice() {
+        var seen = SeenCommands()
+        let taken = ["c_000000000001", "c_000000000002", "c_000000000001", "c_000000000002"].map { seen.take($0) }
+        #expect(taken == [true, true, false, false])
+        #expect(seen.repeats == 2)
+    }
+
+    @Test func aNewSessionNumbersFromOneAgain() {
+        var seen = SeenCommands()
+        let first = seen.take("c_000000000001")
+        seen.reset()
+        let again = seen.take("c_000000000001")
+        #expect(first && again)
+    }
+
+    @Test func memoryIsBoundedOldestFirst() {
+        var seen = SeenCommands(capacity: 2)
+        let taken = ["a", "b", "c", "c", "b", "a"].map { seen.take($0) }
+        #expect(taken == [true, true, true, false, false, true])
+    }
 }

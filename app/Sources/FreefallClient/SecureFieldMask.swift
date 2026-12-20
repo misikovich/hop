@@ -751,9 +751,9 @@ public final class SecureFieldMask: @unchecked Sendable {
         public var capped = false  // stopped at maxNodes or the deadline: fields past it are not found
     }
 
+    private static let scanAttrs = [kAXSubroleAttribute, kAXChildrenAttribute] as CFArray
+
     static func scanSecure(pid: pid_t, maxNodes: Int = 1500, deadline: Double = 0.3) -> Scan {
-        // Our native windows need no Chromium flag, and main (where our own
-        // scan runs, #1280) stays off the lock held while setting it.
         if pid != getpid() { enableManualAccessibility(pid: pid) }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, messagingTimeout)
@@ -761,28 +761,44 @@ public final class SecureFieldMask: @unchecked Sendable {
         func late() -> Bool { ProcessInfo.processInfo.systemUptime >= end }
         func text(_ r: AXRead<String>) -> String { if case .value(let s) = r { return s }; return "" }
         var out = Scan(rects: [])
-        // (element, role): the role is read when an element is pushed, so web
-        // areas can go on top and be walked before their siblings.
         func tagged(_ els: [AXUIElement]) -> [(AXUIElement, String)] {
-            var tagged: [(AXUIElement, String)] = []
+            var res: [(AXUIElement, String)] = []
+            res.reserveCapacity(els.count)
             for el in els {
                 if late() { out.capped = true; break }
                 AXUIElementSetMessagingTimeout(el, messagingTimeout)
-                tagged.append((el, text(string(el, kAXRoleAttribute))))
+                res.append((el, text(string(el, kAXRoleAttribute))))
             }
-            return tagged.filter { $0.1 != "AXWebArea" } + tagged.filter { $0.1 == "AXWebArea" }
+            return res
         }
-        var stack = tagged(elements(app, kAXWindowsAttribute))
+        var stack: [(AXUIElement, String)] = tagged(elements(app, kAXWindowsAttribute))
         var seen = 0
         while let (el, role) = stack.popLast() {
             guard seen < maxNodes, !late() else { out.capped = true; break }
             seen += 1
-            if ElementContext.isSecure(role: role, subrole: text(string(el, kAXSubroleAttribute))) {
+            var values: CFArray?
+            let err = AXUIElementCopyMultipleAttributeValues(el, scanAttrs, [], &values)
+            let arr = (err == .success) ? (values as? [AnyObject]) : nil
+            let subrole = (arr != nil && arr!.count == 2) ? ((arr![0] as? String) ?? "") : ""
+            if ElementContext.isSecure(role: role, subrole: subrole) {
                 if case .value(let f) = frame(el), [f.origin.x, f.origin.y, f.size.width, f.size.height].allSatisfy(\.isFinite),
                    f.size.width > 0, f.size.height > 0 { out.rects.append(f) }
                 continue  // nothing under a password field is read
             }
-            stack += tagged(elements(el, kAXChildrenAttribute))
+            if err != .success {
+                if err != .invalidUIElement { out.capped = true }
+                continue
+            }
+            if let arr, arr.count == 2, let children = arr[1] as? [AXUIElement], !children.isEmpty {
+                let kids = tagged(children)
+                let web = kids.filter { $0.1 == "AXWebArea" }
+                if web.isEmpty {
+                    stack.append(contentsOf: kids)
+                } else {
+                    stack.append(contentsOf: kids.filter { $0.1 != "AXWebArea" })
+                    stack.append(contentsOf: web)
+                }
+            }
         }
         return out
     }
@@ -797,6 +813,8 @@ public final class SecureFieldMask: @unchecked Sendable {
 
     private static let manualLock = NSLock()
     nonisolated(unsafe) private static var manual = ManualLedger()
+    nonisolated(unsafe) private static var manualInFlight = Set<ProcessIdentity>()
+    nonisolated(unsafe) private static var manualEpoch = 0
     /// Writes the flipped list in order, off the probe's lock.
     private static let saveQueue = DispatchQueue(label: "freefall.manual-accessibility-save")
     /// Where the flipped list is kept, so a crash or a forced quit cannot
@@ -858,18 +876,32 @@ public final class SecureFieldMask: @unchecked Sendable {
         "net.imput.helium",  // Helium
     ]
 
-    /// Built on Chromium (a browser or an Electron app), whatever its bundle
-    /// id: Chromium names its helpers "<Name> Helper (Renderer).app" inside
-    /// "Contents/Frameworks/<Name> Framework.framework/Helpers".
+    private static let chromiumCacheLock = NSLock()
+    nonisolated(unsafe) private static var chromiumCache: [String: Bool] = [:]
+
+    /// Built on Chromium (a browser or an Electron app), cached by bundle path.
     static func isChromium(bundle: URL?) -> Bool {
-        guard let frameworks = bundle?.appendingPathComponent("Contents/Frameworks") else { return false }
+        guard let bundle else { return false }
+        let key = bundle.path
+        chromiumCacheLock.lock()
+        if let hit = chromiumCache[key] { chromiumCacheLock.unlock(); return hit }
+        chromiumCacheLock.unlock()
+        let frameworks = bundle.appendingPathComponent("Contents/Frameworks")
         let fm = FileManager.default
-        guard let names = try? fm.contentsOfDirectory(atPath: frameworks.path) else { return false }
-        return names.contains { name in
-            guard name.hasSuffix(".framework") else { return false }
-            let helpers = frameworks.appendingPathComponent(name).appendingPathComponent("Helpers")
-            return (try? fm.contentsOfDirectory(atPath: helpers.path))?.contains { $0.hasSuffix("Helper (Renderer).app") } ?? false
+        let hit: Bool
+        if let names = try? fm.contentsOfDirectory(atPath: frameworks.path) {
+            hit = names.contains { name in
+                guard name.hasSuffix(".framework") else { return false }
+                let helpers = frameworks.appendingPathComponent(name).appendingPathComponent("Helpers")
+                return (try? fm.contentsOfDirectory(atPath: helpers.path))?.contains { $0.hasSuffix("Helper (Renderer).app") } ?? false
+            }
+        } else {
+            hit = false
         }
+        chromiumCacheLock.lock()
+        chromiumCache[key] = hit
+        chromiumCacheLock.unlock()
+        return hit
     }
 
     /// Is this app asked for AXManualAccessibility: a Chromium browser, or an
@@ -892,19 +924,28 @@ public final class SecureFieldMask: @unchecked Sendable {
     /// (AXEnhancedUserInterface is never set: it changes window behaviour.)
     /// `force`: whatever the app (its focused page showed no content).
     static func enableManualAccessibility(pid: pid_t, force: Bool = false) {
-        manualLock.lock()
-        defer { manualLock.unlock() }
         let now = ProcessInfo.processInfo.systemUptime
-        guard let id = ProcessIdentity.of(pid), manual.due(id, now: now) else { return }
+        guard let id = ProcessIdentity.of(pid) else { return }
+        manualLock.lock()
+        guard manual.due(id, now: now), !manualInFlight.contains(id), (force || !manual.skipped.contains(id)) else {
+            manualLock.unlock()
+            return
+        }
+        let epoch = manualEpoch
+        manualInFlight.insert(id)
+        manualLock.unlock()
+
         if !force {
-            guard !manual.skipped.contains(id) else { return }
             let running = NSRunningApplication(processIdentifier: pid)
             let framework = running?.bundleURL?.appendingPathComponent("Contents/Frameworks/Electron Framework.framework")
             let electron = framework.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
             guard wantsManualAccessibility(bundleID: running?.bundleIdentifier,
                                            electron: electron || isChromium(bundle: running?.bundleURL))
             else {
-                manual.skipped.insert(id)
+                manualLock.lock()
+                manualInFlight.remove(id)
+                if manualEpoch == epoch { manual.skipped.insert(id) }
+                manualLock.unlock()
                 return
             }
         }
@@ -915,10 +956,21 @@ public final class SecureFieldMask: @unchecked Sendable {
             let err = AXUIElementCopyAttributeValue(el, manualAccessibility, &current)
             return AXRead(err, current as? Bool)
         }, set: { AXUIElementSetAttributeValue($0, manualAccessibility, kCFBooleanTrue) == .success })
+
+        manualLock.lock()
+        manualInFlight.remove(id)
+        if manualEpoch != epoch {
+            manualLock.unlock()
+            if outcome == .flipped, ProcessIdentity.stillBound(id, current: ProcessIdentity.of(id.pid)) {
+                AXUIElementSetAttributeValue(app, manualAccessibility, kCFBooleanFalse)
+            }
+            return
+        }
         if manual.record(id, outcome, now: now), let file = manualStateFile {
             let list = manual.flipped
             saveQueue.async { saveFlipped(list, to: file) }  // enqueued in order; written off the lock
         }
+        manualLock.unlock()
     }
 
     /// Turn AXManualAccessibility back off in every process this app turned
@@ -930,13 +982,16 @@ public final class SecureFieldMask: @unchecked Sendable {
     /// set back at the next launch (`restoreAfterCrash`).
     public static func restoreManualAccessibility() {
         manualLock.lock()
-        for id in manual.flipped where ProcessIdentity.stillBound(id, current: ProcessIdentity.of(id.pid)) {
+        manualEpoch &+= 1
+        let toRestore = manual.flipped
+        manual = ManualLedger()
+        manualInFlight.removeAll()
+        manualLock.unlock()
+        for id in toRestore where ProcessIdentity.stillBound(id, current: ProcessIdentity.of(id.pid)) {
             let app = AXUIElementCreateApplication(id.pid)
             AXUIElementSetMessagingTimeout(app, messagingTimeout)
             AXUIElementSetAttributeValue(app, manualAccessibility, kCFBooleanFalse)
         }
-        manual = ManualLedger()
-        manualLock.unlock()
         // After any write still queued, and before returning: the app may be quitting.
         if let file = manualStateFile { saveQueue.sync { saveFlipped([], to: file) } }
     }

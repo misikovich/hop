@@ -9,6 +9,7 @@ public final class PCMConverter {
     public static let outputFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 24_000, channels: 1, interleaved: true)!
     public let inputFormat: AVAudioFormat
     let converter: AVAudioConverter
+    private var outputBuffer: AVAudioPCMBuffer?
 
     public init?(from input: AVAudioFormat) {
         guard let c = AVAudioConverter(from: input, to: Self.outputFormat) else { return nil }
@@ -26,7 +27,16 @@ public final class PCMConverter {
     public func convert(_ buffer: AVAudioPCMBuffer) -> [Int16] {
         let ratio = Self.outputFormat.sampleRate / buffer.format.sampleRate
         let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio + 32)
-        guard let out = AVAudioPCMBuffer(pcmFormat: Self.outputFormat, frameCapacity: capacity) else { return [] }
+        let out: AVAudioPCMBuffer
+        if let cached = outputBuffer, cached.frameCapacity >= capacity {
+            cached.frameLength = 0
+            out = cached
+        } else if let fresh = AVAudioPCMBuffer(pcmFormat: Self.outputFormat, frameCapacity: capacity) {
+            outputBuffer = fresh
+            out = fresh
+        } else {
+            return []
+        }
         var fed = false
         var err: NSError?
         converter.convert(to: out, error: &err) { _, status in
@@ -47,6 +57,7 @@ public final class PCMConverter {
 public struct PCMChunker {
     public let samplesPerChunk: Int
     var pending: [Int16] = []
+    var readIndex = 0
 
     public init(chunkMs: Int = 40, sampleRate: Int = 24_000) {
         precondition((20...40).contains(chunkMs), "chunks are 20-40 ms")
@@ -55,20 +66,37 @@ public struct PCMChunker {
 
     /// Little-endian PCM16 chunks ready to send.
     public mutating func push(_ samples: [Int16]) -> [Data] {
-        pending += samples
+        pending.append(contentsOf: samples)
         var out: [Data] = []
-        while pending.count >= samplesPerChunk {
-            let chunk = pending.withUnsafeBytes { Data($0.prefix(samplesPerChunk * 2)) }
-            pending.removeFirst(samplesPerChunk)
+        while pending.count - readIndex >= samplesPerChunk {
+            let start = readIndex
+            let chunk = pending.withUnsafeBufferPointer { buf -> Data in
+                Data(bytes: buf.baseAddress! + start, count: samplesPerChunk * MemoryLayout<Int16>.stride)
+            }
+            readIndex += samplesPerChunk
             out.append(chunk)
+        }
+        if readIndex == pending.count {
+            pending.removeAll(keepingCapacity: true)
+            readIndex = 0
+        } else if readIndex >= samplesPerChunk * 4 {
+            pending.removeFirst(readIndex)
+            readIndex = 0
         }
         return out
     }
 
     public mutating func flush() -> Data? {
-        guard !pending.isEmpty else { return nil }
-        defer { pending.removeAll() }
-        return Self.littleEndian(pending)
+        guard readIndex < pending.count else { return nil }
+        defer {
+            pending.removeAll(keepingCapacity: true)
+            readIndex = 0
+        }
+        let start = readIndex
+        let count = pending.count - start
+        return pending.withUnsafeBufferPointer { buf in
+            Data(bytes: buf.baseAddress! + start, count: count * MemoryLayout<Int16>.stride)
+        }
     }
 
     public static func littleEndian(_ s: [Int16]) -> Data {
@@ -290,36 +318,10 @@ public final class MicStreamer: MicrophoneStreaming {
         return transport
     }
 
-    private static func hasInputChannels(_ id: UInt32) -> Bool {
-        var addr = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyStreamConfiguration,
-            mScope: kAudioDevicePropertyScopeInput,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var size: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(id, &addr, 0, nil, &size) == noErr, size > 0 else { return false }
-        let raw = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: MemoryLayout<AudioBufferList>.alignment)
-        defer { raw.deallocate() }
-        guard AudioObjectGetPropertyData(id, &addr, 0, nil, &size, raw) == noErr else { return false }
-        let list = UnsafeMutableAudioBufferListPointer(raw.assumingMemoryBound(to: AudioBufferList.self))
-        return list.contains { $0.mNumberChannels > 0 }
-    }
-
     private static func builtInInputDeviceID() -> UInt32? {
-        var addr = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDevices,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var size: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size) == noErr,
-              size > 0 else { return nil }
-        let count = Int(size) / MemoryLayout<AudioDeviceID>.size
-        var ids = [AudioDeviceID](repeating: 0, count: count)
-        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &ids) == noErr else {
-            return nil
+        CoreAudioInputs.allDeviceIDs().first {
+            deviceTransportType($0) == kAudioDeviceTransportTypeBuiltIn && CoreAudioInputs.inputChannels($0) > 0
         }
-        return ids.first { deviceTransportType($0) == kAudioDeviceTransportTypeBuiltIn && hasInputChannels($0) }
     }
 
     private func installConfigObserver() {

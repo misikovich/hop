@@ -108,7 +108,7 @@ import FreefallCore
         let tracker = InjectedInput()
         var t = 50.0
         tracker.clock = { t }
-        let e = Executor(mode: .drive, poster: RecordingPoster())
+        let e = Executor(mode: .background, poster: RecordingPoster())
         e.injected = tracker
         _ = e.execute(.press(keys: ["return"]), mapping: nil)
         #expect(tracker.posting)
@@ -151,7 +151,7 @@ import FreefallCore
         #expect(cleaned.contains("hello world"))
 
         let pill = ConfirmPill(summary: dirty, remaining: 8, total: 10, onApprove: { _ in }, onCancel: {})
-        let img = DrawShots.render(pill, size: CGSize(width: 620, height: 50), scale: 1)
+        let img = renderTestImage(pill, size: CGSize(width: 620, height: 50), scale: 1)
         #expect(img != nil)
     }
 }

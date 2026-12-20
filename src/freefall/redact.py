@@ -101,19 +101,23 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\bsk-[A-Za-z0-9_\-]{8,}"), MARK),
     # Slack tokens: xoxb- (bot), xoxp- (user), xoxa-, xoxo-, xoxs-, xoxr-
     (re.compile(r"\bxox[abposr]-[A-Za-z0-9\-]{8,}"), MARK),
-    # Vercel AI Gateway keys
-    (re.compile(r"\bvck_[A-Za-z0-9_\-]{16,}"), MARK),
     # Google API keys
     (re.compile(r"\bAIza[0-9A-Za-z_\-]{30,}"), MARK),
     # JWTs: three base64url segments, the first carrying the {"alg"... header (eyJ...)
     (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}"), MARK),
 ]
 
+_PROXY_CACHE_TTL_S = 30.0
+_proxy_cache: tuple[float, object, tuple[tuple[str, str], ...], list[str]] | None = None
+_env_cache: tuple[int, list[str]] | None = None
+
 
 def remember_env(name: str) -> None:
     """Treat env var `name` as holding a secret from now on."""
+    global _env_cache
     if name:
         _extra_envs.add(name)
+        _env_cache = None
 
 
 def _secret_env_names() -> set[str]:
@@ -126,20 +130,39 @@ def _secret_env_names() -> set[str]:
 
 def configured_secrets() -> list[str]:
     """Values of every key env var that is set, longest first."""
+    global _env_cache
+    snap = hash(tuple(sorted(os.environ.items())))
+    if _env_cache is not None and _env_cache[0] == snap:
+        return _env_cache[1]
     values = {os.environ.get(n, "") for n in _secret_env_names()}
-    return sorted((v for v in values if len(v) >= _MIN_SECRET_LEN), key=len, reverse=True)
+    out = sorted((v for v in values if len(v) >= _MIN_SECRET_LEN), key=len, reverse=True)
+    _env_cache = (snap, out)
+    return out
 
 
 def proxy_passwords() -> list[str]:
-    """Passwords in the proxies this process would use (the *_PROXY env vars,
-    else the macOS system setting), raw and percent-decoded, so an error that
-    quotes one outside a URL is still scrubbed."""
+    """Passwords in the proxies this process would use, cached for 30s (keyed by
+    the getproxies callable and proxy env vars) to avoid macOS SystemConfiguration
+    IPC on every redact() call while still honoring env/mock changes immediately."""
+    global _proxy_cache
+    import time
     import urllib.request
     from urllib.parse import unquote, urlsplit
 
+    fn = urllib.request.getproxies
+    env_key = tuple(sorted((k, v) for k, v in os.environ.items() if "proxy" in k.lower()))
+    now = time.monotonic()
+    if (
+        _proxy_cache is not None
+        and _proxy_cache[1] is fn
+        and _proxy_cache[2] == env_key
+        and now - _proxy_cache[0] < _PROXY_CACHE_TTL_S
+    ):
+        return _proxy_cache[3]
     try:
-        proxies = urllib.request.getproxies()
+        proxies = fn()
     except Exception:
+        _proxy_cache = (now, fn, env_key, [])
         return []
     out: set[str] = set()
     for url in proxies.values():
@@ -149,7 +172,9 @@ def proxy_passwords() -> list[str]:
             continue
         if password:
             out |= {password, unquote(password)}
-    return sorted(out)
+    result = sorted(out)
+    _proxy_cache = (now, fn, env_key, result)
+    return result
 
 
 def redact(text: str, extra: tuple[str, ...] | list[str] = ()) -> str:

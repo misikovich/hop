@@ -15,10 +15,9 @@ import time
 import pytest
 
 from freefall.commands import MAX_TYPE_CHARS, parse_line
-from freefall.decide.fake import FakeDecider
+from decide_stub import FakeDecider
 from freefall.safety.gate import LINE_BREAKS, SafetyGate, starts_freefall_agent
 
-from brain_host import as_brain_host
 
 TERMINAL = 'text area "Terminal"'
 
@@ -87,7 +86,6 @@ ALLOW = [
 def verdict(monkeypatch, line: str, platform: str = "macos", **kw) -> str:
     # As in the report: the client reports focus in a terminal, and the
     # decider scores the typing 0.
-    as_brain_host(monkeypatch, platform)
     gate = SafetyGate(FakeDecider({"risk": 0}), platform=platform, **kw)
     cmd = parse_line(line)
 

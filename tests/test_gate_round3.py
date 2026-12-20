@@ -21,13 +21,12 @@ import json
 import pytest
 
 from freefall.commands import Command, parse_line
-from freefall.decide.fake import FakeDecider
+from decide_stub import FakeDecider
 from freefall.decide.local import risky
 from freefall.elements import parse_table
 from freefall.providers.fake import FakeProvider
 from freefall.safety.gate import SafetyGate
 
-from brain_host import as_brain_host
 from test_elements import client, payload
 from test_server import send
 
@@ -70,7 +69,6 @@ async def replay(
     planner = FakeProvider(script=script, delay_s=delay_s)
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
     ran, asked = [], []
-    as_brain_host(monkeypatch, platform)
     async with client(decider="fake", platform=platform) as (ws, s):
         if elements:
             await send(ws, "ax.elements", **payload(*elements))
@@ -197,8 +195,6 @@ def test_every_line_break_in_typed_text_asks(brk):
     [
         ("macos", 'hold cmd\nhold shift\ntype "d"\nrelease all\ndone "sent"\n'),
         ("macos", 'hold cmd\ntype "x\\n"\nrelease all\ndone "sent"\n'),
-        ("windows", 'hold alt\ntype "s"\nrelease all\ndone "sent"\n'),
-        ("windows", 'hold ctrl\ntype "x\\n"\nrelease all\ndone "sent"\n'),
     ],
 )
 def test_typing_under_held_modifiers_is_a_chord(monkeypatch, platform, script):

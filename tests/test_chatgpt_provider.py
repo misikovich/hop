@@ -20,9 +20,10 @@ from PIL import Image
 from websockets.asyncio.client import unix_connect
 from websockets.asyncio.server import unix_serve
 
-from freefall.cli import _key_vendor, chatgpt_plan_check
+from freefall.cli import _key_vendor
 from freefall.config import Config
-from freefall.providers import chatgpt, get_provider
+from freefall.providers import get_provider
+import freefall.providers.chatgpt as chatgpt
 from freefall.providers.base import Message, ProviderError
 from freefall.server import Hub
 from freefall.server.session import HEADER
@@ -128,15 +129,8 @@ def test_doctor_without_posix_ownership_checks(tmp_path, monkeypatch):
 
     assert chatgpt.find_codex() is None
     assert chatgpt.trusted_executable(exe) is None
-    line, fix = chatgpt_plan_check(Config(provider="fake:demo"), status=unexpected_status)
-    assert "lookup skipped" in line and "ownership" in line and "not found" not in line
-    assert fix is None
     cfg = Config(provider="codex:", codex_bin=str(exe))
     assert chatgpt.find_codex(cfg) is None
-    selected_line, fix = chatgpt_plan_check(cfg, status=unexpected_status)
-    assert selected_line == line
-    assert fix and "Choose another provider" in fix and "could not find" not in fix
-    assert chatgpt_plan_check(Config(provider="chatgpt:"), status=unexpected_status) == (line, fix)
     with pytest.raises(ProviderError, match="ownership"):
         collect(get_provider("codex:", cfg))
 
@@ -221,12 +215,10 @@ def test_doctor_with_a_hostile_path_runs_nothing(tmp_path, monkeypatch):
     exe.chmod(0o755)
     monkeypatch.chdir(work)
     monkeypatch.setattr(chatgpt, "_candidate_dirs", lambda home: [])  # exercise only PATH
-    expected = "lookup skipped" if chatgpt.ownership_issue() else "not found"
     for path in [".", ""]:
         monkeypatch.setenv("PATH", path)
         monkeypatch.delenv("FREEFALL_CODEX_BIN", raising=False)
-        line, _ = chatgpt_plan_check(Config(provider="chatgpt:"), status=unexpected_status)
-        assert expected in line
+        assert chatgpt.find_codex() is None
     assert not marker.exists()
 
 
@@ -250,29 +242,6 @@ def test_login_status_runs_only_the_cli(codex):
     assert [e["argv"] for e in codex.entries()] == [["login", "status"]]
     env = set(codex.entries()[0]["env"]) - {"CODEX_STUB_LOG", "CODEX_STUB_MODE"}
     assert env <= chatgpt._ENV_KEEP | {"PATH"} | {k for k in env if k.startswith("LC_")}
-
-
-def test_doctor_reports_presence_and_sign_in_without_tokens(codex):
-    cfg = Config(provider="chatgpt:", codex_bin=codex.exe)
-    line, fix = chatgpt_plan_check(cfg)
-    assert "signed in with ChatGPT" in line and codex.exe in line and fix is None
-    codex.mode("api-key")
-    line, _ = chatgpt_plan_check(cfg)
-    assert "API key" in line and "sk-" not in line and "1234" not in line  # the CLI's masked key is never echoed
-    codex.mode("signed-out")
-    line, fix = chatgpt_plan_check(cfg)
-    assert "not signed in" in line and "codex login" in fix
-
-
-@pytest.mark.parametrize("provider", ["fake:demo", "chatgpt:", "codex:"])
-def test_doctor_missing_cli_with_ownership_checks(monkeypatch, provider):
-    monkeypatch.setattr(chatgpt, "ownership_issue", lambda: None)
-    line, fix = chatgpt_plan_check(Config(provider=provider), find=lambda cfg: None, status=unexpected_status)
-    assert "Codex CLI not found" in line and "ownership" not in line
-    if provider == "fake:demo":
-        assert fix is None
-    else:
-        assert fix == chatgpt.INSTALL_HINT and "Install it yourself" in fix and "never" not in fix
 
 
 def test_chatgpt_needs_no_api_key_and_no_model():

@@ -4,7 +4,6 @@ import asyncio
 
 from freefall.providers.fake import FakeProvider
 from freefall.server.dispatch import MAX_RECOVERIES, RECOVERY_HINTS, recoverable
-from brain_host import as_brain_host
 from test_server import ack, client, send, until
 
 
@@ -31,7 +30,6 @@ def test_new_client_refusals_are_recoverable_but_unknown_still_stops():
 
 
 def test_a_frame_mapping_refusal_is_feedback_and_the_planner_recovers(monkeypatch):
-    as_brain_host(monkeypatch, "macos")
     seen = []
     planner(monkeypatch, [["click 10 10"], ['done "done"']], seen)
 
@@ -56,7 +54,6 @@ def test_a_frame_mapping_refusal_is_feedback_and_the_planner_recovers(monkeypatc
 
 
 def test_stop_note_names_the_client_error_instead_of_generic_text(monkeypatch):
-    as_brain_host(monkeypatch, "macos")
     seen = []
     planner(monkeypatch, [["press cmd+l"], ['done "x"']], seen)
 
@@ -79,7 +76,6 @@ def test_stop_note_names_the_client_error_instead_of_generic_text(monkeypatch):
 
 
 def test_declined_confirmation_stop_note_keeps_the_reason(monkeypatch):
-    as_brain_host(monkeypatch, "macos")
     seen = []
     planner(monkeypatch, [["press cmd+w"], ['done "x"']], seen)
 
@@ -99,7 +95,6 @@ def test_declined_confirmation_stop_note_keeps_the_reason(monkeypatch):
 
 
 def test_recovery_cap_still_stops_with_the_specific_error(monkeypatch):
-    as_brain_host(monkeypatch, "macos")
     seen = []
     planner(monkeypatch, [[f"click {n} {n}"] for n in range(1, MAX_RECOVERIES + 3)], seen)
 

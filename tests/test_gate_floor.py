@@ -22,13 +22,12 @@ import asyncio
 import json
 
 from freefall.commands import parse_line
-from freefall.decide.fake import FakeDecider
+from decide_stub import FakeDecider
 from freefall.elements import parse_table
 from freefall.providers.fake import FakeProvider
 from freefall.safety.gate import SafetyGate
 
 from test_brain import make
-from brain_host import as_brain_host
 from test_elements import client, payload
 from test_server import send
 
@@ -74,7 +73,6 @@ async def replay(monkeypatch, elements, script, task, risk, platform="macos"):
     planner = FakeProvider(script=[script])
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
     ran, asked = [], []
-    as_brain_host(monkeypatch, platform)
     async with client(decider="fake", platform=platform) as (ws, s):
         await send(ws, "ax.elements", **payload(*elements))
         await asyncio.sleep(0.05)

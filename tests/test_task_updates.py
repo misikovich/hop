@@ -42,14 +42,14 @@ def test_new_task_does_not_replay_completed_tasks_or_read_their_notes():
             old = s.tasks.add("first")
             s.tasks.done(old.id)
             await s.publish_tasks()
-            assert take_updates(s) == app_fields(await s.call("tasks"))
+            assert take_updates(s) == app_fields([s.describe(t) for t in s.tasks.list()])
 
             new = s.tasks.add("second")
             with patch.object(s.tasks, "notes", wraps=s.tasks.notes) as notes:
                 await s.publish_tasks()
                 await s.publish_tasks()
                 notes.assert_called_once_with(new.id)
-            first, second = app_fields(await s.call("tasks"))
+            first, second = app_fields([s.describe(t) for t in s.tasks.list()])
             assert first["state"] == "done" and second["state"] == "active"
             assert take_updates(s) == [second]
 
@@ -62,21 +62,21 @@ def test_updates_include_both_sides_of_a_switch_and_note_and_origin_changes():
             first = s.tasks.add("first")
             second = s.tasks.add("second")
             await s.publish_tasks()
-            assert take_updates(s) == app_fields(await s.call("tasks"))
+            assert take_updates(s) == app_fields([s.describe(t) for t in s.tasks.list()])
             s.tasks.activate(second.id)
             await s.publish_tasks()
-            assert take_updates(s) == app_fields(await s.call("tasks"))
+            assert take_updates(s) == app_fields([s.describe(t) for t in s.tasks.list()])
 
             s.tasks.note_for(first.id, "note on the queued task")
             await s.publish_tasks()
-            assert take_updates(s) == [app_fields(await s.call("task_status", id=first.id))]
+            assert take_updates(s) == [app_fields(s.describe(s.tasks.get(first.id)))]
             s.user_tasks.add(second.id)
             await s.publish_tasks()
-            assert take_updates(s) == [app_fields(await s.call("task_status", id=second.id))]
+            assert take_updates(s) == [app_fields(s.describe(s.tasks.get(second.id)))]
 
             for op, state in [("task.dismiss", "stopped"), ("task.finish", "done")]:
                 await s.receive(json.dumps({"type": op, "data": {"task_id": first.id}}))
-                row = app_fields(await s.call("task_status", id=first.id))
+                row = app_fields(s.describe(s.tasks.get(first.id)))
                 assert row["state"] == state
                 assert take_updates(s) == [row]
 
@@ -139,7 +139,7 @@ def test_live_status_reads_notes_only_for_the_last_eight_in_task_order():
             for i in range(12):
                 t = s.tasks.add(str(i))
                 s.tasks.note(str(i), t.id)
-            expected = app_fields(await s.call("tasks"))[-8:]
+            expected = app_fields([s.describe(t) for t in s.tasks.list()])[-8:]
             with patch.object(s.tasks, "notes", wraps=s.tasks.notes) as notes:
                 assert await agent.tool_task() == {"ok": True, "tasks": expected}
                 assert notes.call_count == len(expected)

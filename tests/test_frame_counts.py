@@ -1,7 +1,6 @@
 """Bad frame counts should stop before capture or a planner turn."""
 
 import sys
-from unittest.mock import AsyncMock
 
 import pytest
 
@@ -20,7 +19,7 @@ from freefall.config import load_config
     ],
 )
 @pytest.mark.parametrize("source", ["toml", "environment"])
-def test_invalid_count_stops_before_run(tmp_path, monkeypatch, capsys, name, value, source):
+def test_invalid_count_stops_before_doctor(tmp_path, monkeypatch, capsys, name, value, source):
     config = tmp_path / "config.toml"
     env = f"FREEFALL_{name.upper()}"
     monkeypatch.delenv(env, raising=False)
@@ -29,12 +28,9 @@ def test_invalid_count_stops_before_run(tmp_path, monkeypatch, capsys, name, val
     else:
         config.write_text("", encoding="utf-8")
         monkeypatch.setenv(env, str(value))
-    run = AsyncMock(return_value=0)
-    monkeypatch.setattr(cli, "_run_async", run)
 
-    assert cli.main(["run", "--config", str(config), "--text", "test", "--dry-run"]) == 2
+    assert cli.main(["doctor", "--config", str(config)]) == 2
     assert name in capsys.readouterr().err
-    run.assert_not_called()
 
 
 def test_positive_counts_can_override_lower_priority_values(tmp_path, monkeypatch):

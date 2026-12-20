@@ -56,11 +56,6 @@ public final class UserInputTap {
         | CGEventFlags.maskControl.rawValue | CGEventFlags.maskAlternate.rawValue | CGEventFlags.maskCommand.rawValue
         | CGEventFlags.maskSecondaryFn.rawValue)
 
-    /// How much pointer motion counts as the user taking over.
-    public var tolerance: PointerTolerance = .standard {
-        didSet { arbiter.apply(tolerance) }
-    }
-
     /// Feed one event through the arbiter (also used by tests).
     @discardableResult
     public func handle(_ input: ObservedInput) -> InputArbiter.Decision {

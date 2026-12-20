@@ -18,11 +18,10 @@ import asyncio
 import pytest
 
 from freefall.brain.prompt import BACKGROUND_HINT, system_prompt
-from freefall.decide.fake import FakeDecider
+from decide_stub import FakeDecider
 from freefall.providers.fake import FakeProvider
 from freefall.server.dispatch import CLIPBOARD_NOTICE, MAX_RECOVERIES, RECOVERY_HINTS, recoverable
 from freefall.server.session import HISTORY_END, HISTORY_START, HISTORY_TTL_S, history_hint
-from brain_host import as_brain_host
 from test_server import ack, client, send, until
 
 import base64
@@ -53,7 +52,6 @@ async def refuse(ws, c, error):
 
 
 def test_no_target_app_in_background_is_feedback_and_the_planner_recovers(monkeypatch):
-    as_brain_host(monkeypatch, "macos")
     seen = []
     planner(monkeypatch, [["press cmd+l"], ['open "Safari"', 'done "opened Safari"']], seen)
 
@@ -77,25 +75,19 @@ def test_no_target_app_in_background_is_feedback_and_the_planner_recovers(monkey
     system, context = seen[0]
     # The app client's prompt offers open "Name" and no longer sends the model to Spotlight.
     assert 'open "Name"' in system and "cmd+space opens Spotlight" not in system
-    assert BACKGROUND_HINT in context
+    assert BACKGROUND_HINT in system
     # The second turn was told what happened and what to do instead.
     feedback = seen[1][1]
     assert "press cmd+l did not run (no_target_app)" in feedback and 'open "App name"' in feedback
 
 
 def test_background_focus_refusal_reaches_the_planner_with_its_reason(monkeypatch):
-    # #747: the Windows and Linux clients refuse a focus line (or a press on a
-    # text field) in Background mode, since focusing would pull the app to the
-    # front (clients/core/tests/session_fake.rs checks which lines). Nothing was
-    # posted; the brain routes on the error, not the line, so the planner is
-    # told why on its next turn and the task goes on.
-    as_brain_host(monkeypatch, "windows")
     seen = []
     planner(monkeypatch, [["click 10 10"], ['done "typed"']], seen)
     refusal = "background_focus: focusing would steal the foreground in Background mode; use coordinates or Drive mode"
 
     async def run():
-        async with client("background", platform="windows") as (ws, s):
+        async with client("background", platform="macos") as (ws, s):
             s.cfg.provider = "openrouter:test/planner"
             await send(ws, "input.text.append", text="type Ada into the name field")
             first = (await until(ws, "computer.commands"))["cmds"][0]
@@ -122,7 +114,6 @@ def test_background_focus_refusal_reaches_the_planner_with_its_reason(monkeypatc
     ],
 )
 def test_refusal_gets_a_retry_even_if_early_step_done_would_pass(monkeypatch, first, sent):
-    as_brain_host(monkeypatch, "macos")
     # The verifier sees only the screen. Even a confident guess cannot undo a
     # known refusal, including one after a successful click in the same turn.
     seen, lines = [], []
@@ -147,7 +138,6 @@ def test_refusal_gets_a_retry_even_if_early_step_done_would_pass(monkeypatch, fi
 
 
 def test_refusals_in_a_row_are_capped(monkeypatch):
-    as_brain_host(monkeypatch, "macos")
     seen = []
     # A different line each turn: the same line three times in a row is the
     # repeat guard's to stop (#107), not the refusal cap's.
@@ -170,19 +160,16 @@ def test_refusals_in_a_row_are_capped(monkeypatch):
 @pytest.mark.parametrize(
     "mode, error",
     [
-        ("drive", "no_target_app"),  # the real pointer and keyboard: fail closed
-        ("drive", "background_focus: focusing would steal the foreground"),  # never recovered in Drive
         ("background", "target_changed"),  # held input was released: not something to retry blindly
         ("background", "something new"),
     ],
 )
 def test_everything_else_still_stops_the_task(monkeypatch, mode, error):
-    as_brain_host(monkeypatch, "macos")
     seen = []
     planner(monkeypatch, [["press cmd+l"], ['done "x"']], seen)
 
     async def run():
-        async with client(mode, platform="macos", drive_consent=True) as (ws, s):
+        async with client(mode, platform="macos") as (ws, s):
             s.cfg.provider = "openrouter:test/planner"
             await send(ws, "input.text.append", text="open Safari and search for kites")
             c = (await until(ws, "computer.commands"))["cmds"][0]
@@ -201,27 +188,18 @@ def test_recoverable_table_and_prompts():
         recoverable("background_focus: focusing would steal the foreground", "background")
         == (RECOVERY_HINTS["background_focus"])
     )
-    assert recoverable("background_focus: x", "drive") is None  # never in Drive: fail closed
-    for mode in ("drive", "guide"):
-        assert recoverable("no_target_app", mode) is None
     for error in ("stale_target", "open_failed", "", None, "deny"):
         assert recoverable(error, "background") is None
-    # The terminal runner has no open command: its prompt is unchanged.
-    assert "cmd+space opens Spotlight" in system_prompt(platform="macos")
-    app = system_prompt(platform="macos", app_client=True)
-    assert "Spotlight (cmd+space)" in app and "cmd+tab switches apps" not in app
-    for platform in ("windows", "linux"):
-        assert system_prompt(platform=platform, app_client=True) == system_prompt(platform=platform)
-    assert system_prompt(platform="macos", app_client=True, guide=True) == system_prompt(platform="macos", guide=True)
+    assert "cmd+space" in system_prompt() and "cmd+tab" in system_prompt()
 
 
 async def run_tasks(ws, s, texts, via="user"):
-    """Run each text as a task to its end; via="mcp" starts it over the control channel."""
+    """Run each text as a task to its end."""
     for text in texts:
         if via == "user":
             await send(ws, "input.text.append", text=text)
         else:
-            await s.call("run_task", text=text)
+            await s.start(text)
         await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
         await until(ws, "task.updated", state="done", title=text)
         await until(ws, "computer.label.updated", label="Listening")
@@ -231,7 +209,6 @@ def test_a_follow_up_task_sees_what_was_asked_and_done_before(monkeypatch):
     """Demo parity: "Write me a haiku about that game" after a game task, or
     "make the title bigger" after writing it, needs the earlier requests.
     Only while Memory is on; fenced, labelled untrusted, never in the run log."""
-    as_brain_host(monkeypatch, "macos")
     seen = []
     planner(
         monkeypatch,
@@ -265,7 +242,6 @@ def test_a_follow_up_task_sees_what_was_asked_and_done_before(monkeypatch):
 
 
 def test_earlier_tasks_are_kept_only_while_memory_is_on(monkeypatch):
-    as_brain_host(monkeypatch, "macos")
     seen = []
     planner(monkeypatch, [['done "ok"']], seen)
 
@@ -288,7 +264,6 @@ def test_earlier_tasks_are_kept_only_while_memory_is_on(monkeypatch):
 
 
 def test_earlier_tasks_expire_and_do_not_cross_a_mode_change(monkeypatch):
-    as_brain_host(monkeypatch, "macos")
     seen = []
     planner(monkeypatch, [['done "ok"']], seen)
 
@@ -311,7 +286,6 @@ def test_earlier_tasks_expire_and_do_not_cross_a_mode_change(monkeypatch):
 
 
 def test_only_tasks_the_user_started_are_called_the_users(monkeypatch):
-    as_brain_host(monkeypatch, "macos")
     seen = []
     planner(monkeypatch, [['done "ok"']], seen)
 
@@ -339,7 +313,6 @@ def test_only_tasks_the_user_started_are_called_the_users(monkeypatch):
 def test_copy_sends_the_region_of_the_frame_as_a_picture(monkeypatch):
     """Demo parity: "take a screenshot of just the board": `copy X Y W H`
     carries the region of the frame the model saw, as a PNG, to the client."""
-    as_brain_host(monkeypatch, "macos")
     seen = []
     planner(monkeypatch, [["copy 10 20 50 40", 'done "copied the board"']], seen)
 
@@ -370,43 +343,16 @@ def test_copy_grammar():
     # Written on the 0-1000 grid, it is converted like inspect.
     g = grid_to_frame(parse_line("copy 500 500 250 250"), 1280, 800)
     assert g.args == dict(x=640, y=400, w=320, h=200) and g.raw == "copy 640 400 320 200"
-    # Only the app client lists it; the terminal runner cannot copy.
-    assert "copy X Y W H" not in system_prompt(platform="macos")
+    # Only macOS app client prompt exists now; verify copy command is listed.
+    assert "copy X Y W H" in system_prompt()
 
 
-def test_drive_uses_the_display_name_reported_for_an_opened_app(monkeypatch):
-    as_brain_host(monkeypatch, "macos")
-    seen = []
-    planner(monkeypatch, [['open "Δ42"', 'done "OK"']], seen)
-
-    async def run():
-        async with client("drive", platform="macos", drive_consent=True) as (ws, s):
-            s.cfg.provider = "openrouter:test/planner"
-            await send(ws, "input.text.append", text="Δ42")
-            cmd = (await until(ws, "computer.commands"))["cmds"][0]
-            assert cmd["line"] == 'open "Δ42"'
-            await send(ws, "client.state", frontmost_app="XYZ")
-            await send(
-                ws,
-                "computer.command.results",
-                results=[dict(cmd_id=cmd["cmd_id"], at=1, ok=True, observed={"opened_app": "XYZ"})],
-            )
-            last = (await until(ws, "computer.commands"))["cmds"][0]
-            assert last["line"] == 'done "OK"'
-            await ack(ws, last)
-            await until(ws, "task.updated", state="done")
-
-    asyncio.run(run())
-
-
-@pytest.mark.parametrize("mode", ["background", "drive"])
-def test_an_opened_apps_name_never_changes_the_shared_app_or_the_excluded_apps(monkeypatch, mode):
+def test_an_opened_apps_name_never_changes_the_shared_app_or_the_excluded_apps(monkeypatch):
     """A localized name only changes which app `open` targets. What the client
-    reports back never touches the --exclude-app bundle list, the app Private
-    mode shares, or what is captured; Background drops the name entirely."""
+    reports back never touches the --exclude-app bundle list or what is captured;
+    Background drops the name entirely."""
     from freefall.server.dispatch import WireSink
 
-    as_brain_host(monkeypatch, "macos")
     seen, results = [], []
     planner(monkeypatch, [['open "Partagé"', 'done "OK"']], seen)
     execute = WireSink.execute
@@ -420,14 +366,12 @@ def test_an_opened_apps_name_never_changes_the_shared_app_or_the_excluded_apps(m
 
     async def run():
         create = dict(platform="macos", target_app="FixtureApp", capture="app")
-        if mode == "drive":
-            create["drive_consent"] = True
-        async with client(mode, **create) as (ws, s):
+        async with client("background", **create) as (ws, s):
             s.cfg.provider = "openrouter:test/planner"
             s.cfg.exclude_bundle_ids = ["com.example.hidden"]
             await send(ws, "input.text.append", text="Partagé")
             cmd = (await until(ws, "computer.commands"))["cmds"][0]
-            assert cmd["line"] == 'open "Partagé"' and cmd["mode"] == mode
+            assert cmd["line"] == 'open "Partagé"' and cmd["mode"] == "background"
             # The client says "Other" came forward: Drive checks the reported name.
             await send(ws, "client.state", frontmost_app="Other")
             await send(
@@ -445,4 +389,4 @@ def test_an_opened_apps_name_never_changes_the_shared_app_or_the_excluded_apps(m
     asyncio.run(run())
     opened = [r for r in results if r.command.verb == "open"]
     assert len(opened) == 1 and opened[0].error is None
-    assert opened[0].opened_app == ("Other" if mode == "drive" else None)
+    assert opened[0].opened_app is None
