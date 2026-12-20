@@ -107,7 +107,7 @@ REFUSED_STUCK = "every line was refused"
 # Told after a turn that only drew on the overlay; a second such turn ends
 # the run as done (`_drew_only`).
 DREW_ONLY_FEEDBACK = (
-    "Your drawings are on the screen now. If drawing or showing was the task, reply with done \"summary\" "
+    'Your drawings are on the screen now. If drawing or showing was the task, reply with done "summary" '
     "alone: do not draw more. Otherwise carry on with the next action."
 )
 # Told after an app opened in Background mode (the client said `open: app`).
@@ -1640,9 +1640,13 @@ class Brain:
         obs = getattr(self.executor, "last_observed", None)
         if res.error is None and isinstance(obs, dict) and obs:
             timing.extra["observed"] = dict(obs)
-            if not self.cfg.dry_run and not self.cfg.guide and (
-                {"role", "title", "focused"} & obs.keys()
-                or obs.get("via") not in (None, "", "noop", "dry-run", "overlay")
+            if (
+                not self.cfg.dry_run
+                and not self.cfg.guide
+                and (
+                    {"role", "title", "focused"} & obs.keys()
+                    or obs.get("via") not in (None, "", "noop", "dry-run", "overlay")
+                )
             ):
                 pairs = ", ".join(f"{k}={v}" for k, v in obs.items())
                 self.feedback.append(f"{cmd.as_written} observed (untrusted app text): {pairs}")
@@ -2179,11 +2183,12 @@ class Brain:
                 # A file may open over the next target. Never act on a
                 # second icon from the same pre-launch background frame.
                 if self.cfg.background and not self.cfg.dry_run and p.verb == "double":
-                    if (
-                        self._failed_double_at is not None
-                        and self._failed_double_at == getattr(self.ring, "changes", None)
+                    if self._failed_double_at is not None and self._failed_double_at == getattr(
+                        self.ring, "changes", None
                     ):
-                        self.feedback.append("Double-click skipped on the unchanged screen. Use another method or ask for help.")
+                        self.feedback.append(
+                            "Double-click skipped on the unchanged screen. Use another method or ask for help."
+                        )
                         if not n_cmds:
                             self._refused_turn = True
                         rejected = True

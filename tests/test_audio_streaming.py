@@ -108,21 +108,13 @@ def test_streaming_turn_forwards_language_and_fires_on_partial():
 def test_streaming_turn_connect_timeout_does_not_wrap_audio_loop():
     source = Path(__file__).resolve().parents[1] / "src/freefall/audio/streaming.py"
     tree = ast.parse(source.read_text(encoding="utf-8"))
-    run_fn = next(
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.AsyncFunctionDef) and node.name == "_run"
-    )
+    run_fn = next(node for node in ast.walk(tree) if isinstance(node, ast.AsyncFunctionDef) and node.name == "_run")
     timeout_nodes: list[ast.AsyncWith] = []
     for node in ast.walk(run_fn):
         if isinstance(node, ast.AsyncWith):
             for item in node.items:
                 expr = item.context_expr
-                if (
-                    isinstance(expr, ast.Call)
-                    and isinstance(expr.func, ast.Attribute)
-                    and expr.func.attr == "timeout"
-                ):
+                if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Attribute) and expr.func.attr == "timeout":
                     timeout_nodes.append(node)
     assert timeout_nodes, "expected handshake timeout in _run"
     for node in timeout_nodes:

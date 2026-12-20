@@ -130,8 +130,17 @@ def test_local_extensions_localhost_and_www_normalization():
     from freefall.open_links import web_link_key
 
     local_names = [
-        "script.py", "app.js", "main.ts", "view.tsx", "mod.rs", "main.go",
-        "run.sh", "data.json", "pic.png", "App.swift", "conf.plist",
+        "script.py",
+        "app.js",
+        "main.ts",
+        "view.tsx",
+        "mod.rs",
+        "main.go",
+        "run.sh",
+        "data.json",
+        "pic.png",
+        "App.swift",
+        "conf.plist",
     ]
     for name in local_names:
         assert instant.match("open " + name) == instant.Intent("open", text=name)

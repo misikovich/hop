@@ -117,7 +117,9 @@ class SCKBackend:
             cfg.setShowsCursor_(self.shows_cursor)
             cfg.setScalesToFit_(True)
             image, error = _wait(
-                lambda hnd: SCK.SCScreenshotManager.captureImageWithFilter_configuration_completionHandler_(filt, cfg, hnd)
+                lambda hnd: SCK.SCScreenshotManager.captureImageWithFilter_configuration_completionHandler_(
+                    filt, cfg, hnd
+                )
             )
             if image is None:
                 raise CaptureError(f"capture failed: {error}")

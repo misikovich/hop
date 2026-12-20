@@ -249,7 +249,9 @@ def match(
     report = re.sub(r"^(?:(?:hop|хоп)\b[\s.,!—-]*)+", "", text.strip(), flags=re.I).rstrip(" .!").lower()
     if re.fullmatch(r"you (?:just )?opened (?:\d+|too many|multiple) (?:[\w.-]+ )?(?:tabs|windows|youtubes)", report):
         return Intent("say", text="Sorry about the duplicates. What would you like me to do with them?")
-    if re.fullmatch(r"ты открыл[аи]? (?:\d+|слишком много|несколько) (?:[\w.-]+ )?(?:вкладок|вкладки|окон|ютубов|ютуба)", report):
+    if re.fullmatch(
+        r"ты открыл[аи]? (?:\d+|слишком много|несколько) (?:[\w.-]+ )?(?:вкладок|вкладки|окон|ютубов|ютуба)", report
+    ):
         return Intent("say", text="Извини за дубликаты. Что сделать с лишними вкладками?")
     # Do this before stripping sentence punctuation: a final dot or ! may
     # belong to the address. Keep multi-part requests on the planner path.

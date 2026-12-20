@@ -110,9 +110,7 @@ def report(status: dict | None, app: Path | None, now: float | None = None) -> t
             "turn on Hop, or type your request instead."
         )
     if talk:
-        fixes.append(
-            f"Hop.app's talk shortcut does not work: {talk} Pick another in Hop > Settings > Shortcuts."
-        )
+        fixes.append(f"Hop.app's talk shortcut does not work: {talk} Pick another in Hop > Settings > Shortcuts.")
     return lines, fixes
 
 

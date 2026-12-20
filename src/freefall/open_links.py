@@ -11,6 +11,7 @@ SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
 # Never infer a web address from an absolute path or an application suffix.
 _DOMAIN = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", re.I | re.ASCII)
 _LOCALHOST_PORT = re.compile(r"^(?:localhost|127\.0\.0\.1):([1-9]\d{0,4})(?:[/#?].*)?$", re.I)
+# fmt: off
 _LOCAL_EXTS = (
     ".app", ".exe", ".txt", ".md", ".pdf", ".docx", ".xlsx",
     ".py", ".js", ".ts", ".tsx", ".jsx", ".rs", ".go", ".sh", ".zsh",
@@ -19,6 +20,7 @@ _LOCAL_EXTS = (
     ".mp3", ".wav", ".swift", ".c", ".cpp", ".h", ".java", ".rb",
     ".php", ".sql", ".log", ".env", ".plist",
 )
+# fmt: on
 REFUSED = "open_scheme_refused: use an HTTP or HTTPS link or a mailto draft"
 INVALID = "open_invalid_url: check the address and encode spaces as %20"
 

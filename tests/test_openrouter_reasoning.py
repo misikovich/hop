@@ -26,6 +26,7 @@ def _clear_mandatory_cache():
     yield
     _MANDATORY_MODELS.clear()
 
+
 MANDATORY = {"error": {"message": "Reasoning is mandatory for this endpoint and cannot be disabled.", "code": 400}}
 
 
@@ -129,7 +130,9 @@ def test_eu_base_url_from_config_file(monkeypatch, tmp_path):
     from freefall.config import load_config
 
     conf = tmp_path / "config.toml"
-    conf.write_text('openrouter_provider = ["mistral/eu"]\n[base_urls]\nopenrouter = "https://eu.openrouter.ai/api/v1"\n')
+    conf.write_text(
+        'openrouter_provider = ["mistral/eu"]\n[base_urls]\nopenrouter = "https://eu.openrouter.ai/api/v1"\n'
+    )
     cfg = load_config(path=conf)
     assert cfg.openrouter_provider == ["mistral/eu"]
     assert cfg.base_url("openrouter") == "https://eu.openrouter.ai/api/v1"
@@ -153,8 +156,10 @@ def test_latency_routing_respects_pinned_providers(monkeypatch, tmp_path):
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "test")
     conf = tmp_path / "config.toml"
-    conf.write_text('openrouter_prefer_latency = true\nopenrouter_provider = ["mistral"]\n'
-                    '[openrouter_model_routes]\n"deepseek/flash" = []\n')
+    conf.write_text(
+        'openrouter_prefer_latency = true\nopenrouter_provider = ["mistral"]\n'
+        '[openrouter_model_routes]\n"deepseek/flash" = []\n'
+    )
     cfg = load_config(path=conf)
     _, (flash,) = run(openrouter.create("deepseek/flash", cfg), [sse("done")])
     _, (pinned,) = run(openrouter.create("mistralai/nano", cfg), [sse("done")])
@@ -271,7 +276,9 @@ def test_other_providers_honor_reasoning_effort(monkeypatch, tmp_path):
 
     ds_default = deepseek.create("deepseek-flash", Config()).payload([Message("user", "hi")], [], 600)
     assert ds_default["thinking"] == {"type": "disabled"} and ds_default["max_tokens"] == 600
-    ds_high = deepseek.create("deepseek-flash", Config(reasoning_effort="high")).payload([Message("user", "hi")], [], 600)
+    ds_high = deepseek.create("deepseek-flash", Config(reasoning_effort="high")).payload(
+        [Message("user", "hi")], [], 600
+    )
     assert ds_high["thinking"] == {"type": "enabled"} and ds_high["max_tokens"] == 600 + 8192
     assert "reasoning_effort" not in ds_high
 
@@ -293,9 +300,7 @@ def test_other_providers_honor_reasoning_effort(monkeypatch, tmp_path):
 
     ant_default = anthropic.build_payload("claude-haiku-5-5", [Message("user", "hi")], [], 600)
     assert "thinking" not in ant_default and ant_default["max_tokens"] == 600
-    ant_high = anthropic.build_payload(
-        "claude-haiku-5-5", [Message("user", "hi")], [], 600, thinking_budget=4096
-    )
+    ant_high = anthropic.build_payload("claude-haiku-5-5", [Message("user", "hi")], [], 600, thinking_budget=4096)
     assert ant_high["thinking"] == {"type": "enabled", "budget_tokens": 4096}
     assert ant_high["max_tokens"] == 600 + 4096
 

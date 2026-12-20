@@ -611,7 +611,9 @@ def test_open_refusals_stay_instant_and_never_call_planner(
     assert net.calls == []
 
 
-@pytest.mark.parametrize("text", ["Хоп, ты открыл 3 вкладки!", "You opened 7 browser tabs!", "You opened too many tabs."])
+@pytest.mark.parametrize(
+    "text", ["Хоп, ты открыл 3 вкладки!", "You opened 7 browser tabs!", "You opened too many tabs."]
+)
 def test_duplicate_tab_report_only_asks_for_clarification(text):
     intent = instant.match(text)
     assert intent and intent.kind == "say"

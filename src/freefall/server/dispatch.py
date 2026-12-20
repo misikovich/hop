@@ -384,9 +384,18 @@ class WireSink(Executor):
                 s.last_background_app = cmd.args["text"]
             elif s.mode == "background" and cmd.verb == "open" and result.opened_kind == "folder":
                 s.last_background_app = "Finder"
-            elif s.mode == "background" and cmd.verb in ("click", "double", "right", "triple", "drag", "el_click", "el_type") and not s.target_app:
+            elif (
+                s.mode == "background"
+                and cmd.verb in ("click", "double", "right", "triple", "drag", "el_click", "el_type")
+                and not s.target_app
+            ):
                 s.last_background_app = None
-            elif s.mode == "background" and cmd.verb == "open" and result.opened_kind in ("url", "draft") and not s.target_app:
+            elif (
+                s.mode == "background"
+                and cmd.verb == "open"
+                and result.opened_kind in ("url", "draft")
+                and not s.target_app
+            ):
                 s.last_background_app = None
             forwarded = {}
             for key in ("via", "role", "title", "focused"):

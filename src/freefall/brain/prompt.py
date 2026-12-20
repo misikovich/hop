@@ -408,7 +408,9 @@ def build_context(
     lines.append(f"Held modifiers: {held}")
     lines.append("Confirmed commands: " + ("; ".join(confirmed[-12:]) if confirmed else "none"))
     if confirmed and not dry_run and not guide:
-        lines.append("An ok input was dispatched. Check the screenshot or accessibility state for the effect before claiming success.")
+        lines.append(
+            "An ok input was dispatched. Check the screenshot or accessibility state for the effect before claiming success."
+        )
     if feedback:
         lines.append("Feedback: " + " | ".join(feedback[-6:]))
     for h in hints or []:

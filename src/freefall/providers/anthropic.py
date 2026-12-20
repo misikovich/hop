@@ -110,12 +110,7 @@ class AnthropicProvider:
                         return
                 raise ProviderError("Anthropic stream ended before message_stop")
             except ProviderError as exc:
-                if (
-                    budget
-                    and not yielded
-                    and str(exc).startswith("HTTP 400 from ")
-                    and "thinking" in str(exc).lower()
-                ):
+                if budget and not yielded and str(exc).startswith("HTTP 400 from ") and "thinking" in str(exc).lower():
                     self.reasoning_effort = ""
                     self.timing = StreamTiming()
                     continue

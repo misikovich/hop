@@ -833,7 +833,7 @@ def test_local_whisper_closes_loopback_client_after_transcribe(offline, whisper,
 
 
 def test_local_speech_resample_wave_antialiasing_and_whisper_language(monkeypatch):
-    import numpy as np
+    np = pytest.importorskip("numpy")  # in the local-stt extra, not in dev
 
     from freefall.audio import local_speech
 
@@ -884,4 +884,3 @@ def test_local_speech_resample_wave_antialiasing_and_whisper_language(monkeypatc
         pcm = (np.zeros(dst_rate, dtype=np.int16)).tobytes()
         assert model.transcribe(pcm, dst_rate, language_hint=hint) == "ok"
         assert captured == [want], (spec, hint, captured)
-
