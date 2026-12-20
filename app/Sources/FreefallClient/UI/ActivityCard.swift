@@ -37,6 +37,19 @@ public struct ActivityCard: Equatable, Sendable {
     public static let rowsShown = 4
     public static let rowsFaded = 2
 
+    /// Crossing the clear/faded boundary changes presentation, never identity.
+    struct DisplayRow: Identifiable {
+        let row: Row
+        let depth: Int
+        var id: String { row.id }
+    }
+
+    var displayRows: [DisplayRow] {
+        (faded + rows).enumerated().map { index, row in
+            DisplayRow(row: row, depth: max(0, faded.count - index))
+        }
+    }
+
     /// "0:06", "12:40".
     public static func elapsed(since start: Date, now: Date) -> String {
         let s = max(0, Int(now.timeIntervalSince(start)))
@@ -49,6 +62,22 @@ public struct ActivityCard: Equatable, Sendable {
 struct ActivityCardView: View {
     let card: ActivityCard
 
+    // Reveal the card down to the moving bubble, without stretching text.
+    private struct Reveal: ViewModifier {
+        let fraction: CGFloat
+        func body(content: Content) -> some View {
+            // Leave the surface's shadow outside its layout bounds intact.
+            content.mask(Rectangle().scaleEffect(x: 1, y: fraction, anchor: .top).padding(-24))
+        }
+    }
+
+    static var transition: AnyTransition {
+        Theme.Motion.reduce ? .opacity.animation(Theme.Motion.overlay) : .asymmetric(
+            insertion: .modifier(active: Reveal(fraction: 0), identity: Reveal(fraction: 1)).combined(with: .opacity),
+            removal: .opacity
+        )
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
@@ -59,30 +88,40 @@ struct ActivityCardView: View {
                         .font(Theme.Typography.caption.monospacedDigit()).foregroundStyle(Theme.Palette.ink2)
                 }
             }
-            // Earlier steps sink into the card: the older, the fainter and softer.
-            ForEach(Array(card.faded.enumerated()), id: \.element.id) { i, row in
-                let depth = Double(card.faded.count - i)
-                stepRow(row)
-                    .opacity(depth > 1 ? 0.18 : 0.42)
-                    .blur(radius: depth > 1 ? 1.8 : 0.9)
-                    .accessibilityHidden(true)
+            ForEach(card.displayRows) { item in
+                let depth = item.depth
+                stepRow(item.row)
+                    .geometryGroup()
+                    .opacity(depth == 0 ? 1 : depth == 1 ? 0.42 : 0.18)
+                    .blur(radius: CGFloat(depth) * 0.9)
+                    // Close up the spacing as each row recedes, lifting the list.
+                    .padding(.vertical, depth == 0 ? 0 : -3)
+                    .accessibilityHidden(depth > 0)
+                    .transition(Theme.Motion.reduce ? .opacity.animation(Theme.Motion.overlay) : .asymmetric(
+                        insertion: .opacity.combined(with: .offset(y: 8)),
+                        removal: .opacity.combined(with: .offset(y: -8))
+                    ))
             }
-            ForEach(card.rows) { stepRow($0) }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .frame(width: 280, alignment: .leading)
+        .clipped()
         .floatingSurface(RoundedRectangle(cornerRadius: 12, style: .continuous), material: .ultraThinMaterial)
         .accessibilityElement(children: .combine)
     }
 
     func stepRow(_ row: ActivityCard.Row) -> some View {
         HStack(spacing: 8) {
-            mark(row.mark).frame(width: 12, height: 12)
+            ZStack { mark(row.mark).transition(.opacity.animation(Theme.Motion.overlay)) }
+                .frame(width: 12, height: 12)
             Text(row.text)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .font(row.mark == .active || row.mark == .waiting ? Theme.Typography.headline : Theme.Typography.body)
                 .foregroundStyle(row.mark == .todo ? Theme.Palette.ink3 : Theme.Palette.ink)
                 .lineLimit(1)
+                .id(row.text)
+                .transition(Theme.Motion.replaceText)
         }
     }
 

@@ -78,6 +78,27 @@ public enum Theme {
 
     public enum Motion {
         public static var reduce: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+        // The same cubic ease-out for SwiftUI and the companion's 60 Hz pose.
+        static let overlayDuration = 0.26
+        static var overlay: Animation {
+            .timingCurve(1.0 / 3, 1, 2.0 / 3, 1, duration: reduce ? Duration.micro : overlayDuration)
+        }
+        static func overlayProgress(_ elapsed: Double) -> Double {
+            1 - pow(1 - min(1, max(0, elapsed / overlayDuration)), 3)
+        }
+        // Let the old wording clear while the capsule makes room for the
+        // new text. Both fades finish inside the same resize.
+        static var replaceText: AnyTransition {
+            if reduce { return .opacity.animation(overlay) }
+            return .asymmetric(
+                insertion: .opacity.animation(overlay.speed(1.6).delay(0.08)),
+                removal: .opacity.animation(overlay.speed(2))
+            )
+        }
+        static var reveal: AnyTransition {
+            reduce ? .opacity.animation(overlay) : .opacity.combined(with: .offset(y: -4))
+        }
+
         static func spring(_ r: Double, _ d: Double) -> Animation {
             reduce ? .easeOut(duration: 0.2) : .spring(response: r, dampingFraction: d)
         }

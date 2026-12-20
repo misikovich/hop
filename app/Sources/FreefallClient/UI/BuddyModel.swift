@@ -23,9 +23,7 @@ public final class BuddyModel: ObservableObject {
         var exitCloud: CloudMotion?
         var exitCenter: CGPoint?
         var exitAtCamera: Bool = false
-        var exitState: BuddyState = .idle
         var exitProgress: Double = 0
-        var statePop: Double = 0
         var pointing = false
         var pinnedCenter: CGPoint?
         var atCamera: Bool { pinnedCenter != nil }
@@ -202,19 +200,17 @@ public final class BuddyModel: ObservableObject {
     var landing: [(Double, () -> Void)] = []
     var velocity = CGPoint.zero
     var lastAdvance: Double = 0
-    var lastStateChange: Double = 0
     var errorStart: Double?
     var stateReset: Double?
     var rawLevel: Double = 0
     var lastLandedTarget: CGPoint?
     var lastLandedAt: Double?
-    private var previousActiveState: BuddyState = .idle
+    private var transitionFrom: CloudMotion?
     private var stateTransitionStart: Double = -10
     private var exitStart: Double?
     private var lastActiveCloud: CloudMotion?
     private var lastActiveCenter: CGPoint?
     private var lastActiveAtCamera = false
-    private var lastActiveState: BuddyState = .idle
 
     public init() {
         let p = Displays.pointer
@@ -238,14 +234,8 @@ public final class BuddyModel: ObservableObject {
         labelText = text ?? s.word
         fixAction = nil
         if changed {
-            lastStateChange = t
-            if oldState != .idle && s != .idle {
-                previousActiveState = oldState
-                stateTransitionStart = t
-            } else {
-                previousActiveState = .idle
-                stateTransitionStart = -10
-            }
+            transitionFrom = s == .idle ? nil : pose.cloud
+            stateTransitionStart = t
             Announcer.shared.announce("Hop is \(labelText.isEmpty ? "idle" : labelText)")
         }
         errorStart = s == .error ? t : nil
@@ -362,6 +352,13 @@ public final class BuddyModel: ObservableObject {
     /// The current flight (or where it parked) is a gate preview: nothing was
     /// clicked, so it lands with no ripple and `cancelPreview` takes it back.
     public private(set) var previewing = false
+
+    /// The sight can linger on a completed action as a confirmation opens.
+    /// Keep the pill at Hop unless the pointer still has a live target.
+    var pointingForConfirmation: Bool {
+        pose.pointing && (!pose.atCamera || previewing || flight != nil || holdUntil != nil || tracePath != nil)
+    }
+
     /// Whether the current flight ends with a click ripple.
     var flightRipples = true
 
@@ -530,19 +527,11 @@ public final class BuddyModel: ObservableObject {
             landing.removeAll { $0.0 <= t }
             due.forEach { $0.1() }
         }
-        // idle breathing 2 s after the last state change
-        if !reduce, flight == nil, t - lastStateChange > 2 {
-            p.breath = (1 - cos(2 * .pi * (t - lastStateChange - 2) / Theme.Buddy.breathPeriod)) / 2
-        } else {
-            p.breath = 0
-        }
-        // error shake: 3 cycles, 6 pt, 0.4 s + coral halo flash
+        // The command box still uses the error flash.
         if let e = errorStart, t - e < 0.4 {
             let u = max(0, (t - e) / 0.4)
-            p.shake = reduce ? 0 : 6 * sin(u * 3 * 2 * .pi) * (1 - u)
             p.errorFlash = reduce ? 0.6 : (1 - u)
         } else {
-            p.shake = 0
             p.errorFlash = 0
         }
         if let r = stateReset, t > r { stateReset = nil; set(state: .idle, text: "") }
@@ -559,18 +548,16 @@ public final class BuddyModel: ObservableObject {
         let active = state != .idle || bubble != nil || answerVisible || p.pointing
         if !visible {
             cloudStart = nil
+            transitionFrom = nil
             p.cloud = nil
             exitStart = nil
             lastActiveCloud = nil
             lastActiveCenter = nil
             lastActiveAtCamera = false
-            lastActiveState = .idle
             p.exitCloud = nil
             p.exitCenter = nil
             p.exitAtCamera = false
-            p.exitState = .idle
             p.exitProgress = 0
-            p.statePop = 0
         } else if active, p.atCamera || commandCloud?.window?.isVisible != true {
             let start = cloudStart ?? t
             cloudStart = start
@@ -578,77 +565,57 @@ public final class BuddyModel: ObservableObject {
             p.exitCloud = nil
             p.exitCenter = nil
             p.exitAtCamera = false
-            p.exitState = .idle
             p.exitProgress = 0
             let gazeTarget = (p.pointing && state != .waiting) ? p.tip : pointer
             let look = CGSize(width: gazeTarget.x - p.companionCenter.x,
                               height: gazeTarget.y - p.companionCenter.y - (p.atCamera ? 0 : p.cloudOffset))
-            var cloud = CloudMotion(age: t - start, pointer: look, state: state, reduce: reduce)
-            if !reduce, previousActiveState != .idle, previousActiveState != state {
-                let u = min(1, max(0, (t - stateTransitionStart) / 0.28))
-                if u >= 1 {
-                    previousActiveState = .idle
-                } else {
-                    let from = CloudMotion(age: t - start, pointer: look, state: previousActiveState, reduce: false)
-                    let e = 1 - pow(1 - u, 3)
-                    func lerp(_ a: Double, _ b: Double) -> Double { a + (b - a) * e }
-                    cloud.eyes = lerp(from.eyes, cloud.eyes)
-                    cloud.eyeWidth = lerp(from.eyeWidth, cloud.eyeWidth)
-                    cloud.eyeTilt = lerp(from.eyeTilt, cloud.eyeTilt)
-                    cloud.stretch = lerp(from.stretch, cloud.stretch)
-                    cloud.lift = lerp(from.lift, cloud.lift)
-                    cloud.shimmer = lerp(from.shimmer, cloud.shimmer)
-                }
-            }
+            var cloud = CloudMotion(age: t - start, pointer: look, state: state, reduce: reduce, isOverlay: true)
             if !reduce, !p.atCamera, leanVelocityX != 0 {
                 cloud.roll += max(-12, min(12, leanVelocityX / 110))
             }
-            if !reduce, stateTransitionStart > 0, t - stateTransitionStart >= 0, t - stateTransitionStart < 0.26 {
-                p.statePop = sin(.pi * (t - stateTransitionStart) / 0.26)
-            } else {
-                p.statePop = 0
+            if let from = transitionFrom {
+                let progress = Theme.Motion.overlayProgress(t - stateTransitionStart)
+                if !reduce, progress < 1 {
+                    cloud.blend(from: from, progress: progress)
+                } else {
+                    transitionFrom = nil
+                }
             }
             p.cloud = cloud
             lastActiveCloud = cloud
             lastActiveCenter = p.companionCenter
             lastActiveAtCamera = p.atCamera
-            lastActiveState = state
         } else {
             cloudStart = nil
+            transitionFrom = nil
             p.cloud = nil
-            p.statePop = 0
             if !reduce, !active, let snap = lastActiveCloud {
                 let startExit = exitStart ?? t
                 exitStart = startExit
-                let rem = max(0, 1 - (t - startExit) / 0.28)
+                let rem = 1 - Theme.Motion.overlayProgress(t - startExit)
                 if rem <= 0.001 {
                     lastActiveCloud = nil
                     lastActiveCenter = nil
                     lastActiveAtCamera = false
-                    lastActiveState = .idle
                     exitStart = nil
                     p.exitCloud = nil
                     p.exitCenter = nil
                     p.exitAtCamera = false
-                    p.exitState = .idle
                     p.exitProgress = 0
                 } else {
                     p.exitCloud = snap
                     p.exitCenter = lastActiveCenter
                     p.exitAtCamera = lastActiveAtCamera
-                    p.exitState = lastActiveState
-                    p.exitProgress = rem * rem * (3 - 2 * rem)
+                    p.exitProgress = rem
                 }
             } else {
                 lastActiveCloud = nil
                 lastActiveCenter = nil
                 lastActiveAtCamera = false
-                lastActiveState = .idle
                 exitStart = nil
                 p.exitCloud = nil
                 p.exitCenter = nil
                 p.exitAtCamera = false
-                p.exitState = .idle
                 p.exitProgress = 0
             }
         }
@@ -657,8 +624,7 @@ public final class BuddyModel: ObservableObject {
             if reduce {
                 p.cameraEntry = 1
             } else {
-                p.cameraEntry = min(1, p.cameraEntry + (1 - p.cameraEntry) * (1 - exp(-12 * dt)))
-                if p.cameraEntry > 0.995 { p.cameraEntry = 1 }
+                p.cameraEntry = Theme.Motion.overlayProgress(t - (cloudStart ?? t) + 1.0 / 60)
             }
         } else {
             p.cameraEntry = 0

@@ -104,7 +104,7 @@ public enum DrawShots {
             DrawLayerContent(items: s.items, time: s.time, bounds: bounds, hover: s.hover,
                              pointer: CGPoint(x: size.width - 40, y: 40), reduceMotion: false)
             if s.flight != nil || s.companion != nil {
-                CursorLayer(pose: pose, center: pose.tip, state: .working)
+                CursorLayer(pose: pose, center: pose.tip)
             }
         }
         .environment(\.colorScheme, s.dark ? .dark : .light)
