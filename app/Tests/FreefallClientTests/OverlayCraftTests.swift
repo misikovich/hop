@@ -81,6 +81,26 @@ import Testing
         #expect(model.pose.tip == anchor && !model.pose.pointing)
     }
 
+    @Test func confirmationFollowsAPreviewButNotThePreviousActionsDwell() {
+        var now = 10.0
+        let model = BuddyModel()
+        model.clock = { now }
+        model.reduceMotion = { false }
+        model.followPointer = false
+        model.cameraAnchor = CGPoint(x: 720, y: 72)
+        let target = CGPoint(x: 360, y: 480)
+        model.set(state: .working)
+        model.fly(to: target)
+        now += 2
+        model.advance(pointer: .zero, now: now)
+        model.requestConfirm(id: "send", summary: "Send reply", countdown: 10)
+        #expect(model.pose.pointing && !model.pointingForConfirmation)
+        model.preview(to: target)
+        now += 2
+        model.advance(pointer: .zero, now: now)
+        #expect(model.pose.tip == target && model.pointingForConfirmation)
+    }
+
     @Test func flyClearsActiveTracePath() {
         var now = 20.0
         let model = BuddyModel()
@@ -347,9 +367,9 @@ import Testing
         #expect(model.pose.exitCloud != nil && model.pose.exitAtCamera)
         #expect(model.pose.exitProgress > 0.9 && model.pose.exitProgress <= 1)
 
-        now += 0.14
+        now += Theme.Motion.overlayDuration / 2
         model.advance(pointer: .zero, now: now)
-        #expect(model.pose.exitProgress > 0.2 && model.pose.exitProgress < 0.8)
+        #expect(abs(model.pose.exitProgress - 0.125) < 0.001)
 
         now += 0.2
         model.advance(pointer: .zero, now: now)
@@ -376,28 +396,72 @@ import Testing
         #expect(model.pose.exitCloud == nil && model.pose.exitProgress == 0)
     }
 
-    @Test func stateChangePopAndAnswerVisibleKeepHopActive() {
+    @Test func stepsKeepIdentityThroughCompletionFadeAndEviction() {
+        func row(_ id: Int) -> ActivityCard.Row { .init(id: String(id), text: "Step \(id)", mark: .done) }
+        var card = ActivityCard(title: "Mail", started: .now, rows: (1...4).map(row))
+        card.rows[3] = .init(id: "4", text: "Opening Mail", mark: .active)
+        let initial = card.displayRows
+        card.rows = (2...5).map(row)
+        card.faded = [row(1)]
+        #expect(card.displayRows.prefix(4).map(\.id) == initial.map(\.id))
+        #expect(card.displayRows[3].row == row(4))
+        #expect(card.displayRows.map(\.depth) == [1, 0, 0, 0, 0])
+        card.rows = (3...6).map(row)
+        card.faded = [row(1), row(2)]
+        let full = card.displayRows
+        #expect(full.map(\.depth) == [2, 1, 0, 0, 0, 0])
+        card.rows = (4...7).map(row)
+        card.faded = [row(2), row(3)]
+        #expect(card.displayRows.dropLast().map(\.id) == full.dropFirst().map(\.id))
+    }
+
+    @Test func stateChangesBlendFromTheLastFrameWithoutOvershoot() throws {
         var now = 30.0
         let model = BuddyModel()
         model.clock = { now }
         model.reduceMotion = { false }
         model.followPointer = false
         model.cameraAnchor = CGPoint(x: 720, y: 72)
-
         model.set(state: .listening)
         model.advance(pointer: .zero, now: now)
-        #expect(model.pose.statePop == 0)
-
         now += 0.5
+        model.advance(pointer: .zero, now: now)
+        let listening = try #require(model.pose.cloud)
         model.set(state: .thinking)
-        now += 0.13
+        now += 0.08
         model.advance(pointer: .zero, now: now)
-        #expect(model.pose.statePop > 0.9)
-
-        now += 0.2
+        let mid = try #require(model.pose.cloud)
+        #expect(mid.eyes < listening.eyes && mid.eyes > 1)
+        #expect(mid.scale == 1)
+        model.set(state: .error)
         model.advance(pointer: .zero, now: now)
-        #expect(model.pose.statePop == 0)
+        #expect(model.pose.cloud?.eyes == mid.eyes)
+        #expect(model.pose.cloud?.gaze == mid.gaze)
+        var tilt = mid.eyeTilt
+        for _ in 0..<20 {
+            now += 1.0 / 60
+            model.advance(pointer: .zero, now: now)
+            let frame = try #require(model.pose.cloud)
+            #expect(frame.eyeTilt >= tilt && frame.eyeTilt <= 14)
+            #expect(frame.scale == 1 && model.pose.shake == 0)
+            tilt = frame.eyeTilt
+        }
+        #expect(tilt == 14)
 
+        model.reduceMotion = { true }
+        model.set(state: .paused)
+        model.advance(pointer: .zero, now: now)
+        #expect(model.pose.cloud?.eyeTilt == 0 && model.pose.cloud?.lift == 0)
+    }
+
+    @Test func answerVisibleKeepsHopActive() {
+        var now = 30.0
+        let model = BuddyModel()
+        model.clock = { now }
+        model.followPointer = false
+        model.cameraAnchor = CGPoint(x: 720, y: 72)
+        model.set(state: .thinking)
+        model.advance(pointer: .zero, now: now)
         model.answerVisible = true
         model.set(state: .idle)
         now += 0.05

@@ -14,8 +14,11 @@ struct CloudMotion: Equatable {
     var spin = 0.0
     var shimmer = 0.0
     public var state: BuddyState
+    let isOverlay: Bool
 
-    init(age: Double, pointer: CGSize, hop: Double? = nil, state: BuddyState = .idle, reduce: Bool) {
+    init(age: Double, pointer: CGSize, hop: Double? = nil, state: BuddyState = .idle, reduce: Bool,
+         isOverlay: Bool = false) {
+        self.isOverlay = isOverlay
         self.state = state
         guard !reduce else {
             switch state {
@@ -48,22 +51,28 @@ struct CloudMotion: Equatable {
         let radius = hypot(52, distance)
         gaze = CGSize(width: 0.155 * pointer.width / radius, height: 0.125 * pointer.height / radius)
 
-        let t = max(0, age)
-        let float = sin(2 * .pi * t / 3.6)
-        lift = 0.035 * float
-        roll = 3 * sin(2 * .pi * t / 4.7)
-        stretch += 0.016 * float
-        // Unfurl from a dot and settle. The face stays upright as the lobes turn.
-        if t < 0.65 {
-            scale = 1 - 0.88 * exp(-8 * t) * cos(14 * t)
-            spin = -48 * pow(1 - t / 0.65, 3)
+        // The live overlay keeps the pointer gaze and blinks, with a steady
+        // posture between commands. The command box retains its idle animation.
+        let t = isOverlay ? 0 : max(0, age)
+        if isOverlay {
+            scale = 0.94 + 0.06 * Theme.Motion.overlayProgress(age)
+        } else {
+            let float = sin(2 * .pi * t / 3.6)
+            lift = 0.035 * float
+            roll = 3 * sin(2 * .pi * t / 4.7)
+            stretch += 0.016 * float
+            // Unfurl from a dot and settle. The face stays upright as the lobes turn.
+            if t < 0.65 {
+                scale = 1 - 0.88 * exp(-8 * t) * cos(14 * t)
+                spin = -48 * pow(1 - t / 0.65, 3)
+            }
         }
-        let cycle = t.truncatingRemainder(dividingBy: 12)
+        let cycle = max(0, age).truncatingRemainder(dividingBy: 12)
         for blink in [2.4, 2.67, 6.8, 10.5] where abs(cycle - blink) < 0.09 {
             eyes = 1 - 0.88 * pow(cos((cycle - blink) / 0.09 * .pi / 2), 2)
         }
         // Occasionally lean over for a closer look, then settle back.
-        if cycle > 5, cycle < 6.8 {
+        if !isOverlay, cycle > 5, cycle < 6.8 {
             roll -= 11 * pow(sin(.pi * (cycle - 5) / 1.8), 2)
         }
 
@@ -113,6 +122,22 @@ struct CloudMotion: Equatable {
             roll += 10 * arc
             eyes = min(eyes, 1 - 0.85 * squash)
         }
+    }
+
+    /// Start from the last frame on screen, including any interrupted blend.
+    /// Scale belongs to activation, and the smile cross-fades in the view.
+    mutating func blend(from previous: CloudMotion, progress: Double) {
+        func mix(_ a: Double, _ b: Double) -> Double { a + (b - a) * progress }
+        gaze.width = mix(previous.gaze.width, gaze.width)
+        gaze.height = mix(previous.gaze.height, gaze.height)
+        eyes = mix(previous.eyes, eyes)
+        eyeWidth = mix(previous.eyeWidth, eyeWidth)
+        eyeTilt = mix(previous.eyeTilt, eyeTilt)
+        stretch = mix(previous.stretch, stretch)
+        lift = mix(previous.lift, lift)
+        roll = mix(previous.roll, roll)
+        spin = mix(previous.spin, spin)
+        shimmer = mix(previous.shimmer, shimmer)
     }
 }
 
@@ -169,7 +194,7 @@ struct CloudBuddy: View {
         let level = activeState == .listening ? voice : 0
         let stretch = motion.stretch + (reduce ? 0 : 0.085 * level)
         let miniHop: Double = {
-            guard activeState == .done, !reduce, let d = doneBurst, d >= 0, d < 0.7 else { return 0 }
+            guard !motion.isOverlay, activeState == .done, !reduce, let d = doneBurst, d >= 0, d < 0.7 else { return 0 }
             let k = d / 0.7
             return 0.14 * sin(.pi * k) * (1 - 0.35 * k)
         }()
@@ -181,7 +206,7 @@ struct CloudBuddy: View {
             case .waiting, .paused:
                 return Theme.Palette.hold.opacity(0.68)
             case .error:
-                return Theme.Palette.cutaway.opacity(0.45 + 0.4 * errorFlash)
+                return Theme.Palette.cutaway.opacity(motion.isOverlay ? 0.65 : 0.45 + 0.4 * errorFlash)
             case .done:
                 return Theme.Palette.landed.opacity(0.55)
             case .listening:
@@ -194,6 +219,7 @@ struct CloudBuddy: View {
         }()
         let rimWidth: CGFloat = contrast == .increased ? 1.0 : (activeState == .waiting || activeState == .paused || activeState == .error ? 1.15 : 0.9)
         let auraColor: Color = {
+            if motion.isOverlay { return .clear }
             switch activeState {
             case .listening: return Theme.Palette.cloudAccent.opacity(0.22 + 0.58 * level)
             case .thinking: return Theme.Palette.sky.opacity(0.22 + 0.22 * motion.shimmer)
@@ -207,7 +233,7 @@ struct CloudBuddy: View {
                                          startPoint: .topLeading, endPoint: .bottom)
 
         ZStack {
-            if activeState == .done, !reduce, let d = doneBurst, (0..<0.7).contains(d) {
+            if !motion.isOverlay, activeState == .done, !reduce, let d = doneBurst, (0..<0.7).contains(d) {
                 let k = d / 0.7
                 Circle()
                     .stroke(Theme.Palette.landed, lineWidth: max(0.8, 1.8 * (1 - k)))
@@ -215,14 +241,14 @@ struct CloudBuddy: View {
                     .scaleEffect(0.95 + 0.72 * (1 - pow(1 - k, 3)))
                     .opacity(0.75 * (1 - k))
             }
-            if activeState == .listening, !reduce, level > 0.04 {
+            if !motion.isOverlay, activeState == .listening, !reduce, level > 0.04 {
                 Circle()
                     .stroke(Theme.Palette.cloudAccent.opacity(0.32 * level), lineWidth: 1.5)
                     .frame(width: size, height: size)
                     .scaleEffect(1.04 + 0.24 * level)
                     .transition(.opacity.combined(with: .scale(scale: 0.92)))
             }
-            if activeState == .thinking, !reduce {
+            if !motion.isOverlay, activeState == .thinking, !reduce {
                 Circle()
                     .stroke(
                         AngularGradient(
@@ -272,7 +298,7 @@ struct CloudBuddy: View {
             .offset(y: -size * (motion.lift + miniHop))
         }
         .frame(width: size, height: size)
-        .animation(Theme.Motion.buddy, value: activeState)
+        .animation(motion.isOverlay ? Theme.Motion.overlay : Theme.Motion.buddy, value: activeState)
         .accessibilityHidden(true)
     }
 }

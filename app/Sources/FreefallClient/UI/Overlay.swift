@@ -56,23 +56,6 @@ struct PillFrameKey: PreferenceKey {
     }
 }
 
-/// The pill with the card under it: its size places them below the cloud.
-struct PillSizeKey: PreferenceKey {
-    static var defaultValue: CGSize = .zero
-    static func reduce(value: inout CGSize, nextValue: () -> CGSize) {
-        let n = nextValue()
-        if n.width > 0 && n.height > 0 { value = n }
-    }
-}
-
-struct BubbleSizeKey: PreferenceKey {
-    static var defaultValue: CGSize = .zero
-    static func reduce(value: inout CGSize, nextValue: () -> CGSize) {
-        let n = nextValue()
-        if n.width > 0 && n.height > 0 { value = n }
-    }
-}
-
 /// Pure geometry helpers for clamping the buddy, bubble, and pill within a display.
 enum OverlayPlacement {
     static let margin: CGFloat = 16
@@ -127,6 +110,42 @@ enum OverlayPlacement {
     }
 }
 
+/// Measure the stack and the bubble together. Feeding sizes back through
+/// preferences puts placement one transaction behind a growing card.
+private struct CompanionLayout: Layout {
+    struct IsBubble: LayoutValueKey { static let defaultValue = false }
+
+    let companion: CGPoint
+    let atCamera: Bool
+    let anchor: CGPoint
+    let pillAtCamera: Bool
+    let pillUnderCompanion: Bool
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let pill = subviews.first { !$0[IsBubble.self] }
+        let stackSize = pill?.sizeThatFits(.unspecified) ?? .zero
+        let center = OverlayPlacement.pillCenter(anchor: anchor, atCamera: pillAtCamera,
+                                                 pillSize: stackSize, in: bounds.size)
+        func place(_ view: LayoutSubview, at point: CGPoint, size: CGSize) {
+            view.place(at: CGPoint(x: bounds.minX + point.x, y: bounds.minY + point.y),
+                       anchor: .center, proposal: ProposedViewSize(size))
+        }
+        if let pill { place(pill, at: center, size: stackSize) }
+        if let bubble = subviews.first(where: { $0[IsBubble.self] }) {
+            let size = bubble.sizeThatFits(proposal)
+            let point = OverlayPlacement.bubbleCenter(
+                companion: companion, atCamera: atCamera, pillUnderCompanion: pillUnderCompanion,
+                pillCenter: center, pillSize: stackSize, bubbleSize: size, in: bounds.size
+            )
+            place(bubble, at: point, size: size)
+        }
+    }
+}
+
 /// Everything drawn on one screen: ink, trail, ripple, buddy, bubble, pill.
 struct OverlayRootView: View {
     @ObservedObject var model: BuddyModel
@@ -134,14 +153,17 @@ struct OverlayRootView: View {
     /// Quartz origin of this screen (global points, top-left).
     let origin: CGPoint
     let size: CGSize
-    @ViewState private var pillSize = CGSize(width: 260, height: 34)
-    @ViewState private var bubbleSize = CGSize(width: 280, height: 48)
 
     init(model: BuddyModel, displayID: CGDirectDisplayID = CGMainDisplayID(), origin: CGPoint, size: CGSize) {
         self.model = model
         self.displayID = displayID
         self.origin = origin
         self.size = size
+    }
+
+    private struct PillIdentity: Hashable {
+        let confirmation: String?
+        let atTarget: Bool
     }
 
     func local(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x - origin.x, y: p.y - origin.y) }
@@ -154,59 +176,42 @@ struct OverlayRootView: View {
         let pillAnchorLocal = local(OverlayPlacement.pillAnchor(
             companion: pose.companionCenter,
             tip: pose.tip,
-            pointing: pose.pointing,
+            pointing: model.pointingForConfirmation,
             confirmActive: model.confirm != nil
         ))
         let pillOnThisScreen = CGRect(origin: .zero, size: size).insetBy(dx: -margin, dy: -margin).contains(pillAnchorLocal)
         let hasPill = model.confirm != nil || (model.state != .idle && !model.labelText.isEmpty)
         let showPill = model.visible && pillOnThisScreen && hasPill
-        let pillAtCamera = pose.atCamera && !(model.confirm != nil && pose.pointing)
-        let computedPillCenter = OverlayPlacement.pillCenter(
-            anchor: pillAnchorLocal,
-            atCamera: pillAtCamera,
-            pillSize: pillSize,
-            in: size,
-            margin: OverlayPlacement.margin,
-            topInset: 24
-        )
+        let pillAtCamera = pose.atCamera && !(model.confirm != nil && model.pointingForConfirmation)
+        let pillID = PillIdentity(confirmation: model.confirm?.id, atTarget: pose.atCamera && !pillAtCamera)
         let pillUnderCompanion = showPill && hypot(pillAnchorLocal.x - center.x, pillAnchorLocal.y - center.y) < 80
         let reduce = Theme.Motion.reduce
-        let pillTransition: AnyTransition = reduce
-            ? .opacity
-            : .asymmetric(
-                insertion: .scale(scale: 0.86, anchor: .top).combined(with: .opacity).combined(with: .offset(y: -8)),
-                removal: .scale(scale: 0.90, anchor: .top).combined(with: .opacity).combined(with: .offset(y: -6))
-            )
+        let resize = reduce ? nil : Theme.Motion.overlay
         ZStack(alignment: .topLeading) {
             Color.clear
             if !model.ink.isEmpty { InkLayer(inks: model.ink, origin: origin, time: pose.time) }
             if model.visible {
-                CursorLayer(pose: pose, center: local(pose.tip), state: model.state, micLevel: model.micLevel,
-                            burst: model.burstStart.map { pose.time - $0 },
+                CursorLayer(pose: pose, center: local(pose.tip), micLevel: model.micLevel,
                             ripple: model.ripple.map { (local($0.point), pose.time - $0.time) },
                             boundsSize: size)
                     .allowsHitTesting(false)
             }
             if model.visible {
                 if onThisScreen, pose.atCamera, let cloud = pose.cloud {
-                    let easedEntry = reduce ? 1 : 1 - pow(1 - pose.cameraEntry, 3)
-                    let entryOffset: CGFloat = reduce ? 0 : -CGFloat(1 - easedEntry) * 44
-                    let entryScale: Double = reduce ? 1 : 0.68 + 0.32 * easedEntry
-                    let entryAlpha: Double = reduce ? 1 : easedEntry
-                    BuddyView(pose: pose, motion: cloud, state: model.state, micLevel: model.micLevel,
-                              burst: model.burstStart.map { pose.time - $0 })
-                        .scaleEffect(entryScale)
-                        .opacity(entryAlpha)
-                        .position(x: center.x + pose.shake, y: center.y + entryOffset)
+                    let entryOffset = reduce ? 0 : -8 * (1 - pose.cameraEntry)
+                    BuddyView(pose: pose, motion: cloud, micLevel: model.micLevel)
+                        .opacity(pose.cameraEntry)
+                        .transition(reduce ? .opacity.animation(Theme.Motion.overlay) : .identity)
+                        .position(x: center.x, y: center.y + entryOffset)
                         .allowsHitTesting(false)
                 } else if pose.cloud == nil, pose.exitAtCamera, pose.exitProgress > 0.01,
                           let exitCloud = pose.exitCloud, let exitCenter = pose.exitCenter {
                     let exitLocal = local(exitCenter)
                     let exitOnScreen = CGRect(origin: .zero, size: size).insetBy(dx: -margin, dy: -margin).contains(exitLocal)
                     if exitOnScreen {
-                        let exitOffset: CGFloat = reduce ? 0 : -CGFloat(1 - pose.exitProgress) * 44
-                        let exitScale: Double = reduce ? 1 : 0.68 + 0.32 * pose.exitProgress
-                        BuddyView(pose: pose, motion: exitCloud, state: pose.exitState, micLevel: 0, burst: nil, atCamera: true)
+                        let exitOffset: CGFloat = reduce ? 0 : -CGFloat(1 - pose.exitProgress) * 8
+                        let exitScale: Double = reduce ? 1 : 0.94 + 0.06 * pose.exitProgress
+                        BuddyView(pose: pose, motion: exitCloud, micLevel: 0, atCamera: true)
                             .scaleEffect(exitScale)
                             .opacity(reduce ? 0 : pose.exitProgress)
                             .position(x: exitLocal.x, y: exitLocal.y + exitOffset)
@@ -222,61 +227,41 @@ struct OverlayRootView: View {
                         .onTapGesture { fix() }
                         .accessibilityLabel("Open System Settings")
                 }
-                if onThisScreen, let b = model.bubble {
-                    let bubblePos = OverlayPlacement.bubbleCenter(
-                        companion: center,
-                        atCamera: pose.atCamera,
-                        pillUnderCompanion: pillUnderCompanion,
-                        pillCenter: showPill ? computedPillCenter : nil,
-                        pillSize: pillSize,
-                        bubbleSize: bubbleSize,
-                        in: size,
-                        margin: OverlayPlacement.margin,
-                        topInset: 24
-                    )
+            }
+            CompanionLayout(companion: center, atCamera: pose.atCamera, anchor: pillAnchorLocal,
+                            pillAtCamera: pillAtCamera, pillUnderCompanion: pillUnderCompanion) {
+                if model.visible, onThisScreen, let b = model.bubble {
                     SpeechBubble(bubble: b, time: pose.time, tailOnLeft: false,
                                  tailOnTop: !pillUnderCompanion, showTail: !pillUnderCompanion)
-                        .background(GeometryReader { g in
-                            Color.clear.preference(key: BubbleSizeKey.self, value: g.size)
-                        })
-                        .position(bubblePos)
-                        .animation(Theme.Motion.buddy, value: pillUnderCompanion)
                         .allowsHitTesting(false)
+                        .transition(Theme.Motion.reveal)
+                        .layoutValue(key: CompanionLayout.IsBubble.self, value: true)
                 }
-            }
-            ZStack(alignment: .topLeading) {
                 if showPill {
                     PillContent(model: model, time: pose.time)
-                        .background(GeometryReader { g in
-                            Color.clear.preference(key: PillSizeKey.self, value: g.size)
-                        })
-                        .frame(width: min(max(240, size.width - 32), 660), height: 64)
-                        .position(computedPillCenter)
-                        .transition(pillTransition)
+                        // Confirmation may be at a distant target. Fade at the
+                        // two anchors instead of dragging controls across the screen.
+                        .id(pillID)
+                        .transition(Theme.Motion.reveal)
                 }
             }
-            .frame(width: size.width, height: size.height)
-            .animation(Theme.Motion.buddy, value: showPill)
+            // Never animate the pointer, audio levels or countdown on each tick.
+            .animation(resize, value: model.bubble?.style)
+            .animation(resize, value: showPill)
+            .animation(resize, value: pillID)
+            .animation(resize, value: model.state)
+            .animation(resize, value: model.labelText)
+            .animation(resize, value: model.fixAction != nil)
+            .animation(resize, value: model.activity)
+            .animation(resize, value: pillUnderCompanion)
         }
         .coordinateSpace(name: "overlay")
         .frame(width: size.width, height: size.height)
-        .onPreferenceChange(PillSizeKey.self) { s in
-            if s.width > 0, s.height > 0,
-               abs(s.width - pillSize.width) > 0.5 || abs(s.height - pillSize.height) > 0.5 {
-                pillSize = s
-            }
-        }
         .onPreferenceChange(PillFrameKey.self) { r in
             if !r.isNull, !r.isEmpty {
                 model.setPillRect(r.offsetBy(dx: origin.x, dy: origin.y), for: displayID)
             } else {
                 model.setPillRect(nil, for: displayID)
-            }
-        }
-        .onPreferenceChange(BubbleSizeKey.self) { s in
-            if s.width > 0 && s.height > 0 &&
-                (abs(s.width - bubbleSize.width) > 0.5 || abs(s.height - bubbleSize.height) > 0.5) {
-                bubbleSize = s
             }
         }
         .onChange(of: showPill) { _, visible in
@@ -360,38 +345,47 @@ struct InkLayer: View {
 
 /// Confirmation pill when a confirm is pending, else the label pill.
 struct PillContent: View {
-    @ObservedObject var model: BuddyModel
+    // Capture each presentation by value. A disappearing label must not turn
+    // into a second live confirmation while it fades out at its old anchor.
+    let model: BuddyModel
     let time: Double
+    let confirmation: BuddyModel.Confirm?
+    let state: BuddyState
+    let text: String
+    let micLevel: Double
+    let onFix: (() -> Void)?
+    let card: ActivityCard?
 
-    /// The card shows while Hop works on a task, not while it listens.
-    var card: ActivityCard? {
-        guard model.state != .listening, let a = model.activity, !a.rows.isEmpty else { return nil }
-        return a
+    init(model: BuddyModel, time: Double) {
+        self.model = model
+        self.time = time
+        confirmation = model.confirm
+        state = model.state
+        text = model.labelText
+        micLevel = model.micLevel
+        onFix = model.fixAction
+        card = state != .listening && model.activity?.rows.isEmpty == false ? model.activity : nil
     }
 
     var body: some View {
-        Group {
-            if let c = model.confirm {
+        VStack(spacing: 8) {
+            if let c = confirmation {
                 ConfirmPill(summary: c.summary, remaining: c.remaining(at: time), total: c.total, hovering: c.hoverStart != nil,
                             onApprove: { model.answerConfirm(true, source: $0) }, onCancel: { model.answerConfirm(false) })
                     .onHover { model.hoverConfirm($0) }
                     .background(clickArea)
-            } else if model.state != .idle && !model.labelText.isEmpty {
-                VStack(spacing: 8) {
-                    LabelPill(state: model.state, text: model.labelText, time: time, micLevel: model.micLevel, onStop: { model.onStop?() },
-                              onFix: model.fixAction)
-                        .background(clickArea)
-                    if let card {
-                        ActivityCardView(card: card)
-                            .allowsHitTesting(false)
-                            .transition(.opacity.combined(with: .offset(y: -4)))
-                    }
+            } else if state != .idle && !text.isEmpty {
+                LabelPill(state: state, text: text, time: time, micLevel: micLevel,
+                          onStop: { model.onStop?() }, onFix: onFix)
+                    .background(clickArea)
+                if let card {
+                    ActivityCardView(card: card)
+                        .allowsHitTesting(false)
+                        .transition(ActivityCardView.transition)
                 }
-                .animation(Theme.Motion.snappy, value: card)
             }
         }
-        .animation(Theme.Motion.snappy, value: model.state)
-        .animation(Theme.Motion.snappy, value: model.confirm?.id)
+        .fixedSize()
     }
 
     /// Only the pill takes clicks (`OverlayController.step`); the card lets them through.

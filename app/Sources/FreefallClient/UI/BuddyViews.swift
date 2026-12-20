@@ -42,10 +42,8 @@ public struct BuddyView: View {
         self.statePop = statePop
     }
 
-    init(pose: BuddyModel.Pose, motion: CloudMotion, state: BuddyState, micLevel: Double, burst: Double?,
-         atCamera: Bool? = nil) {
-        self.init(state: state, micLevel: micLevel, time: pose.time, breath: pose.breath,
-                  burst: burst, errorFlash: pose.errorFlash, statePop: pose.statePop)
+    init(pose: BuddyModel.Pose, motion: CloudMotion, micLevel: Double, atCamera: Bool? = nil) {
+        self.init(state: motion.state, micLevel: micLevel, time: pose.time)
         self.motion = motion
         if atCamera ?? pose.atCamera { size = 44 }
     }
@@ -55,11 +53,14 @@ public struct BuddyView: View {
         CloudBuddy(
             size: size,
             motion: motion ?? CloudMotion(age: time + 1, pointer: .zero, state: state, reduce: reduce),
-            voice: state == .listening ? micLevel : 0,
+            voice: state == .listening && !reduce ? micLevel : 0,
             state: state,
             errorFlash: errorFlash,
             doneBurst: burst
         )
+        .id(reduce ? state : .idle)
+        .transition(.opacity)
+        .animation(reduce ? Theme.Motion.overlay : nil, value: state)
         .scaleEffect((1 + (reduce ? 0 : 0.035 * breath)) * (1 + (reduce ? 0 : 0.08 * statePop)))
         .accessibilityHidden(true)
     }
@@ -69,9 +70,7 @@ public struct BuddyView: View {
 struct CursorLayer: View {
     let pose: BuddyModel.Pose
     let center: CGPoint
-    let state: BuddyState
     var micLevel: Double = 0
-    var burst: Double?
     var ripple: (point: CGPoint, age: Double)?
     var boundsSize: CGSize?
 
@@ -99,7 +98,7 @@ struct CursorLayer: View {
             }
             if !pose.atCamera, let cloud = pose.cloud {
                 let cloudPos: CGPoint = {
-                    let rawX = center.x + pose.shake
+                    let rawX = center.x
                     let rawY = center.y + pose.cloudOffset
                     guard let boundsSize else { return CGPoint(x: rawX, y: rawY) }
                     return OverlayPlacement.clampCenter(
@@ -110,12 +109,13 @@ struct CursorLayer: View {
                         topInset: 24
                     )
                 }()
-                BuddyView(pose: pose, motion: cloud, state: state, micLevel: micLevel, burst: burst)
+                BuddyView(pose: pose, motion: cloud, micLevel: micLevel)
+                    .transition(reduce ? .opacity.animation(Theme.Motion.overlay) : .identity)
                     .scaleEffect(reduce ? 1 : landingScale)
                     .position(cloudPos)
             } else if pose.cloud == nil, !pose.exitAtCamera, pose.exitProgress > 0.01, let exitCloud = pose.exitCloud {
                 let cloudPos: CGPoint = {
-                    let rawX = center.x + pose.shake
+                    let rawX = center.x
                     let rawY = center.y + pose.cloudOffset
                     guard let boundsSize else { return CGPoint(x: rawX, y: rawY) }
                     return OverlayPlacement.clampCenter(
@@ -126,8 +126,8 @@ struct CursorLayer: View {
                         topInset: 24
                     )
                 }()
-                BuddyView(pose: pose, motion: exitCloud, state: pose.exitState, micLevel: 0, burst: nil, atCamera: false)
-                    .scaleEffect(reduce ? 1 : 0.72 + 0.28 * pose.exitProgress)
+                BuddyView(pose: pose, motion: exitCloud, micLevel: 0, atCamera: false)
+                    .scaleEffect(reduce ? 1 : 0.94 + 0.06 * pose.exitProgress)
                     .opacity(reduce ? 0 : pose.exitProgress)
                     .position(cloudPos)
             }
@@ -187,29 +187,29 @@ public struct LabelPill: View {
 
     public var body: some View {
         HStack(spacing: 7) {
-            Group {
+            ZStack {
                 if state == .listening {
                     let reduce = Theme.Motion.reduce
                     HStack(spacing: 1.5) {
                         ForEach(0..<5, id: \.self) { i in
                             let weight = 1.0 - Double(abs(2 - i)) * 0.22
-                            let wave = reduce ? 0.55 : (0.35 + 0.65 * abs(sin(time * 5.6 + Double(i) * 0.85)))
-                            let level = reduce ? 0.45 : max(0.18, micLevel)
+                            let level = reduce ? 0.25 : max(0.18, micLevel)
                             Capsule().fill(Theme.Palette.cloudAccent)
-                                .frame(width: 2.0, height: 3.0 + 11.0 * weight * wave * level)
+                                .frame(width: 2.0, height: 3.0 + 11.0 * weight * level)
                         }
                     }
                     .frame(height: 14)
-                    .transition(.opacity.combined(with: .scale(scale: 0.85)))
+                    .transition(.opacity.animation(Theme.Motion.overlay))
                 } else if state == .thinking {
                     Image(systemName: "sparkles").font(.system(size: 11)).foregroundStyle(Theme.Palette.cloudAccent)
-                        .transition(.opacity.combined(with: .scale(scale: 0.85)))
+                        .transition(.opacity.animation(Theme.Motion.overlay))
                 } else {
                     Circle().fill(state.dot).frame(width: 6, height: 6)
-                        .transition(.opacity.combined(with: .scale(scale: 0.85)))
+                        .transition(.opacity.animation(Theme.Motion.overlay))
                 }
             }
-            .animation(Theme.Motion.snappy, value: state)
+            .frame(width: 16, height: 14)
+            .animation(Theme.Motion.overlay, value: state)
             if let onFix {
                 Button(action: onFix) {
                     HStack(spacing: 4) {
@@ -245,20 +245,15 @@ public struct LabelPill: View {
         .accessibilityAction(named: "Stop task", onStop)
     }
 
-    @ViewBuilder var labelText: some View {
-        let t = Text(text).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink)
-        if state == .thinking && !Theme.Motion.reduce {
-            let phase = time.truncatingRemainder(dividingBy: 1.1) / 1.1
-            t.overlay(
-                LinearGradient(stops: [.init(color: .clear, location: max(0, phase - 0.25)),
-                                       .init(color: Theme.Palette.sky, location: phase),
-                                       .init(color: .clear, location: min(1, phase + 0.25))],
-                               startPoint: .leading, endPoint: .trailing)
-                    .mask(t)
-            )
-        } else {
-            t.contentTransition(.interpolate)
+    var labelText: some View {
+        ZStack {
+            Text(text)
+                .font(Theme.Typography.label)
+                .foregroundStyle(Theme.Palette.ink)
+                .id(text)
+                .transition(Theme.Motion.replaceText)
         }
+        .clipped()
     }
 }
 
@@ -308,16 +303,20 @@ public struct ConfirmPill: View {
                 .truncationMode(.tail)
                 .frame(maxWidth: 280, alignment: .leading)
                 .fixedSize(horizontal: true, vertical: false)
-            if hovering {
-                Text("Paused")
-                    .font(Theme.Typography.caption)
-                    .foregroundStyle(Theme.Palette.holdDeep)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Capsule().fill(Theme.Palette.hold.opacity(0.16)))
-            } else {
-                Text("in \(secs) s").font(Theme.Typography.callout.monospacedDigit()).foregroundStyle(Theme.Palette.ink2)
+            ZStack {
+                if hovering {
+                    Text("Paused")
+                        .font(Theme.Typography.caption)
+                        .foregroundStyle(Theme.Palette.holdDeep)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(Theme.Palette.hold.opacity(0.16)))
+                } else {
+                    Text("in \(secs) s").font(Theme.Typography.callout.monospacedDigit()).foregroundStyle(Theme.Palette.ink2)
+                }
             }
+            .frame(minWidth: 52)
+            .animation(Theme.Motion.overlay, value: hovering)
             Rectangle().fill(Theme.Palette.hairlineStrong).frame(width: 0.5, height: 18)
             Button("Cancel", action: onCancel)
                 .buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: true))
@@ -422,8 +421,6 @@ public struct SpeechBubble: View {
     public var body: some View {
         let reduce = Theme.Motion.reduce
         let shown = String(bubble.text.prefix(bubble.visible(at: time)))
-        let appear = reduce ? 1.0 : min(1.0, max(0.0, (time - bubble.start) / 0.22))
-        let ease = 1.0 - pow(1.0 - appear, 3)
         let fade = bubble.opacity(at: time)
         let sideTail = showTail && !tailOnTop
         Group {
@@ -459,9 +456,8 @@ public struct SpeechBubble: View {
         .padding(.leading, 14 + (sideTail && tailOnLeft ? 8 : 0))
         .padding(.trailing, 14 + (sideTail && !tailOnLeft ? 8 : 0))
         .floatingSurface(BubbleShape(tailOnLeft: tailOnLeft, tailOnTop: tailOnTop, showTail: showTail), material: .regularMaterial)
-        .scaleEffect(reduce ? 1 : 0.92 + 0.08 * ease, anchor: .top)
-        .opacity(ease * fade)
-        .offset(y: reduce ? 0 : -8 * (1 - ease) - 4 * (1 - fade))
+        .opacity(fade)
+        .offset(y: reduce ? 0 : -4 * (1 - fade))
         .accessibilityHidden(true)
     }
 }
