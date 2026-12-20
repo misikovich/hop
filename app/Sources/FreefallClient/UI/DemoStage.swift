@@ -67,7 +67,7 @@ public struct BuddySheetView: View {
         (.thinking, "Thinking", "Floats and blinks"),
         (.working, "Working", "Flies, leaves a trail"),
         (.paused, "Paused", "Waiting for you"),
-        (.error, "Can't find Search", "One shake, plain words"),
+        (.error, "Can't find it", "One shake, plain words"),
         (.done, "Done", "Landed, verified"),
     ]
 
