@@ -64,10 +64,10 @@ public struct BuddySheetView: View {
     let states: [(BuddyState, String, String)] = [
         (.idle, "Idle", "Waits offscreen"),
         (.listening, "Listening", "Moves with your voice"),
-        (.thinking, "Thinking", "Floats and blinks"),
+        (.thinking, "Thinking", "Works out a plan"),
         (.working, "Working", "Flies, leaves a trail"),
         (.paused, "Paused", "Waiting for you"),
-        (.error, "Can't find it", "One shake, plain words"),
+        (.error, "Can't find it", "Says what's wrong"),
         (.done, "Done", "Landed, verified"),
     ]
 
@@ -83,13 +83,9 @@ public struct BuddySheetView: View {
                                 let level = reduce ? 0.5 : (0.45 + 0.35 * sin(t * 5))
                                 let errorCycle = t.truncatingRemainder(dividingBy: 3.0)
                                 let errorFlash = s.0 == .error ? (errorCycle < 0.4 ? 1 - errorCycle / 0.4 : 0.4) : 0
-                                let errorShake: CGFloat = (s.0 == .error && !reduce && errorCycle < 0.4)
-                                    ? 5 * sin(errorCycle / 0.4 * 3 * 2 * .pi) * (1 - errorCycle / 0.4)
-                                    : 0
                                 let burst: Double? = s.0 == .done ? t.truncatingRemainder(dividingBy: 2.2) : nil
                                 BuddyView(state: s.0, micLevel: s.0 == .listening ? level : 0, time: t,
                                           burst: burst, errorFlash: errorFlash)
-                                    .offset(x: errorShake)
                                     .scaleEffect(1.6)
                                     .frame(width: 48, height: 48)
                                 if s.0 != .idle {

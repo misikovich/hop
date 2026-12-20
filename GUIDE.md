@@ -269,9 +269,8 @@ Live mode is a preview. Results with real models are still being measured, and t
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/hop-working-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="assets/hop-working-light.png">
-    <img src="assets/hop-working-light.png" width="230" alt="Hop working in the background on Find my train tickets in Mail">
+    <source media="(prefers-color-scheme: dark)" srcset="assets/hop-popover-dark.png">
+    <img src="assets/hop-popover-light.png" width="230" alt="Hop's menu bar popover with a request to find train tickets in Mail and Voice activation on">
   </picture>
   <img src="assets/task-history.png" width="560" alt="Task history showing the steps and six-clock timings for Find my train tickets in Mail">
 </p>
@@ -335,13 +334,19 @@ In Drive and Dry-run, moving the mouse or typing can interrupt a request while t
 In every mode, **Esc twice** within one second stops everything. Actions that need your confirmation show a countdown pill with Cancel and Now:
 
 <p align="center">
-  <img src="assets/freefall-app-confirm-light.png" alt="A confirmation pill over a Directory window: Press Search in 30 seconds, with Cancel and Now buttons, while the paused Hop companion waits on the Search button." width="600">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/hop-asks-dark.png">
+    <img src="assets/hop-asks-light.png" width="600" alt="Hop stops before sending a reply in Mail: its pill reads Send the reply to Sam, with a 30-second countdown, Cancel and Now.">
+  </picture>
 </p>
 
 The companion shows what Hop is doing at a glance:
 
 <p align="center">
-  <img src="assets/freefall-app-states-dark.png" alt="Hop, the cloud companion, in seven states: Idle waits offscreen, Listening moves with your voice, Thinking floats and blinks, Working flies and leaves a trail, Paused waits for you, Error shakes once with plain words, Done has landed and verified.">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/hop-states-dark.png">
+    <img src="assets/hop-states-light.png" alt="Hop, the cloud companion, in seven states: Idle waits offscreen, Listening moves with your voice, Thinking works out a plan, Working flies and leaves a trail, Paused waits for you, Error says what is wrong, Done has landed and verified.">
+  </picture>
 </p>
 
 In Background mode, Hop checks that Cmd+A selected the entire text field before replacing its contents.
