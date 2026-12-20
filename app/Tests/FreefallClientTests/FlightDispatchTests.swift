@@ -30,6 +30,9 @@ import Testing
 
     @MainActor @Test func clickRunsWhileTheCompanionIsStillFlying() async throws {
         let (s, overlay) = session()
+        // A real flight, also on Macs with Reduce Motion on (CI's are): without
+        // one the bound below would be 150 ms, which a busy runner can miss.
+        overlay.model.reduceMotion = { false }
         overlay.model.advance(pointer: .zero)
         var done: [(line: String, out: ExecOutcome, flying: Bool, at: Double)] = []
         s.events.commandDone = { c, out in done.append((c.line, out, overlay.model.flight != nil, BuddyModel.now)) }
@@ -37,13 +40,13 @@ import Testing
         let ready = BuddyModel.now
         s.queue = [WireCommand(cmdID: "c1", line: "click 900 500", frameSeq: 1, mode: "dry-run")]
         s.pump()
-        // With Reduce Motion on, the companion jumps there and a click used to wait 150 ms.
-        let lands = overlay.model.flight.map { $0.startTime + $0.duration } ?? ready + 0.15
+        let flight = try #require(overlay.model.flight)
+        let lands = flight.startTime + flight.duration
         // No frame step runs here, so a click held for the landing would never come.
         await waitUntil { !done.isEmpty }
         let first = try #require(done.first)
         #expect(first.out.ok && first.out.via == "dry-run")
-        #expect(first.flying || Theme.Motion.reduce)
+        #expect(first.flying)
         #expect(first.at < lands, "acted \(Int((first.at - ready) * 1000)) ms after ready; the flight lands at \(Int((lands - ready) * 1000)) ms")
         #expect(first.out.planned.filter { $0.kind == .mouseDown }.count == 1)
         #expect(s.executor.postedCount == 0)

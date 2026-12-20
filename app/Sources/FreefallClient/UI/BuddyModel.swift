@@ -499,7 +499,9 @@ public final class BuddyModel: ObservableObject {
                     lastLandedAt = t
                 }
             }
-        } else if followPointer && state != .working && state != .waiting && !holdActive {
+        } else if followPointer && state != .working && state != .waiting && !holdActive && !previewing {
+            // Not while previewing: with Reduce Motion a preview has no flight,
+            // and Hop, already on the target, stays there until it ends.
             let target = CGPoint(x: pointer.x + Theme.Buddy.restOffset.width, y: pointer.y + Theme.Buddy.restOffset.height)
             if reduce {
                 p.tip = target

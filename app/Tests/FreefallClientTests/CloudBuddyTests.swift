@@ -84,8 +84,12 @@ import Testing
         #expect(model.pose.companionCenter == anchor && model.pose.tip == target && model.pose.pointing)
     }
 
-    @Test func hopStaysAboveThePreciseHotspotDuringPreviewAndConfirmation() {
+    /// With Reduce Motion (as on CI's Macs) the preview has no flight to hold
+    /// Hop on the target; it must still stay there instead of following the pointer.
+    @Test(arguments: [false, true])
+    func hopStaysAboveThePreciseHotspotDuringPreviewAndConfirmation(reduce: Bool) {
         let model = BuddyModel()
+        model.reduceMotion = { reduce }
         let target = CGPoint(x: 400, y: 140)
         model.set(state: .thinking)
         model.preview(to: target)
