@@ -219,7 +219,11 @@ struct SettingsView: View {
                         state.model = ModelChoice.preselectedModel(provider: name)
                         state.brainSettingsChanged()
                     })) {
-                        ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
+                        // The scripted model is internal: listed only while it is
+                        // what's left (nothing set up), and then as "None".
+                        ForEach(BrainLaunch.providers.filter { !$0.scripted || $0.name == state.provider }, id: \.name) {
+                            Text($0.scripted ? "None" : $0.name).tag($0.name)
+                        }
                     }.labelsHidden().frame(width: 110)
                     TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
                         .onSubmit { state.brainSettingsChanged() }

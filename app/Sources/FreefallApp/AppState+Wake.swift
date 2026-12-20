@@ -117,7 +117,7 @@ extension AppState {
         wakeEnabled = on
         defaults.set(on, forKey: "wakeEnabled")
         suspendWake()
-        guard on, !quietSessions, !firstLook else { return }
+        guard on, !quietSessions else { return }
         wakePhrase = wakePhrase.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         defaults.set(wakePhrase, forKey: "wakePhrase")
         if status != .connected, status != .connecting, wakeBlocked.isEmpty {
@@ -138,7 +138,7 @@ extension AppState {
     }
 
     private var canArmWake: Bool {
-        wakeEnabled && wakeBlocked.isEmpty && !firstLook && !quietSessions && forcedMode == nil &&
+        wakeEnabled && wakeBlocked.isEmpty && !quietSessions && forcedMode == nil &&
             !live && !listening && status == .connected && session?.stopped == false && disclosureAccepted
     }
 

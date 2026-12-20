@@ -158,7 +158,7 @@ struct PopoverView: View {
         .accessibilityElement(children: .contain)
     }
 
-    /// The selected model cannot do real work (the Demo model, or no key):
+    /// The selected model cannot do real work (none set up, or no key):
     /// say so plainly and offer one click to a model that can.
     func modelOffer(_ offer: ModelChoice.Offer) -> some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -354,7 +354,7 @@ struct PopoverView: View {
         }
     }
 
-    /// Voice activation and Live; the Demo model says it only plans.
+    /// Voice activation and Live.
     var voiceToggles: some View {
         VStack(alignment: .leading, spacing: 8) {
             if WakeModel.directory != nil {
@@ -362,10 +362,6 @@ struct PopoverView: View {
             }
             if state.live || !(state.voiceKeptLocal || state.voiceStaysLocal) {
                 liveToggle
-            }
-            if BrainLaunch.provider(named: state.provider).scripted {
-                Text("The Demo model only plans. It clicks nothing")
-                    .font(T.callout).foregroundStyle(P.ink2)
             }
         }
     }

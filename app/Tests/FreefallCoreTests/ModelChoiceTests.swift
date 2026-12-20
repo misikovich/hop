@@ -7,8 +7,8 @@ import Testing
     let noKeys: (String) -> Bool = { _ in false }
 
     @Test func demoSaysPlainlyThatItNeverActs() {
-        #expect(ModelChoice.demoNotice.contains("Demo model"))
-        #expect(ModelChoice.demoNotice.contains("never clicks or types"))
+        #expect(!ModelChoice.demoNotice.contains("Demo"), "the scripted model is never named to the user")
+        #expect(ModelChoice.demoNotice.contains("No model is set up"))
         #expect(ModelChoice.needsRealModel(provider: "Demo", keySaved: { _ in true }))
     }
 
@@ -16,7 +16,7 @@ import Testing
         let offer = ModelChoice.offer(provider: "Demo", chatgpt: .chatgpt, keySaved: noKeys)
         #expect(offer?.provider == ChatGPTPlan.providerName)
         #expect(offer?.title == "Use my ChatGPT plan")
-        #expect(offer?.note.contains("never clicks or types") == true)
+        #expect(offer?.note.contains("No model is set up") == true)
     }
 
     @Test func chatGPTPlanIsOfferedOnlyWithAChatGPTSignIn() {

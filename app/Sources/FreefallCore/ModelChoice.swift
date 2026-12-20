@@ -6,8 +6,9 @@ import Foundation
 /// told so in plain words, with a one-click way to a model that works.
 public enum ModelChoice {
     /// Shown wherever the Demo model is selected.
-    public static let demoNotice =
-        "This is the Demo model. It is a scripted demo: it shows a plan and where it would act, but it never clicks or types. Pick a real model to get work done."
+    /// The scripted model is never offered; it is only what is left when no
+    /// model is set up, so the notice says that.
+    public static let demoNotice = "No model is set up yet, so Hop can't click or type."
 
     /// What the popover offers when the selected model cannot do real work.
     public struct Offer: Equatable, Sendable {

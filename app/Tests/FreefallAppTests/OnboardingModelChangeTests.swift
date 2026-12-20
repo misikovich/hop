@@ -98,7 +98,3 @@ import Testing
     #expect(AppState.store.string(forKey: "model") != marker)
 }
 
-@Test func demoLineDoesNotPromiseNothingLeavesTheMac() {
-    #expect(OnboardingView.demoLine.hasPrefix("Demo runs on this Mac and never acts."))
-    #expect(!OnboardingView.demoLine.contains("Nothing leaves"))
-}

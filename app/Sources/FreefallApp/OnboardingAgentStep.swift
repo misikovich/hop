@@ -11,7 +11,7 @@ enum KeyCheckPhase: Equatable {
 
 /// Step 1, Agent: accounts already signed in on this Mac first ("Use
 /// ChatGPT"), then Configure manually (a key into the login Keychain,
-/// checked before it is saved, or Ollama on this Mac), then the Demo model.
+/// checked before it is saved, or Ollama on this Mac).
 extension OnboardingView {
     static let manualProviders: [(value: String, title: String)] = [
         ("OpenAI", "OpenAI"), ("Anthropic", "Anthropic"), ("Gemini", "Gemini"),
@@ -51,61 +51,10 @@ extension OnboardingView {
         }
     }
 
-    /// Under the Demo model. Not "nothing leaves this Mac": with a saved key,
-    /// speech to text and the safety check still go to that company.
-    static let demoLine = "Demo runs on this Mac and never acts. It only shows where it would act"
-
-    static let firstLookHint = "A dry run with no model, no key and no permission: Hop turns the words into a "
-        + "scroll and shows it. Nothing moves, nothing is captured and nothing leaves this Mac."
-
-    /// What the first look did, in one line; nil before it ran.
-    var firstLookLine: String? {
-        switch state.firstLookState {
-        case .idle: return nil
-        case .running: return state.brainNote ?? "Starting Hop on this Mac"
-        case .done:
-            let time = state.firstLookMS.map { " in \($0) ms" } ?? ""
-            return "Done\(time) with no model. Dry run, nothing moved"
-        case .failed(let why): return why
-        }
-    }
-
-    /// "See it work first", before any choice: the instant dry run (OnboardingFlow.firstLookAllowed).
-    @ViewBuilder var firstLookSection: some View {
-        if state.firstLookAvailable || state.firstLookState != .idle {
-            HStack(spacing: 10) {
-                Button(state.firstLookState == .idle ? "Try \u{201C}\(AppState.instantDemoText)\u{201D} first"
-                                                     : "Try \u{201C}\(AppState.instantDemoText)\u{201D} again") {
-                    state.runFirstLook()
-                }
-                .buttonStyle(OBTextButton(accent: true))
-                .disabled(state.firstLook || !state.firstLookAvailable)
-                .obControl("See it work first: try \(AppState.instantDemoText)", hint: Self.firstLookHint)
-                if let line = firstLookLine {
-                    Text(line).font(.callout).foregroundStyle(OB.ink2).lineLimit(2)
-                        .obLabel(line)
-                }
-            }
-        }
-    }
-
     @ViewBuilder var agentStep: some View {
         VStack(alignment: .leading, spacing: 24) {
             signedInSection
             manualSection
-            VStack(alignment: .leading, spacing: 8) {
-                firstLookSection
-                if state.provider == "Demo" {
-                    HStack(spacing: 12) {
-                        OBStatusTag(on: true, onText: "Demo model")
-                        Text(Self.demoLine).font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
-                    }
-                } else {
-                    Button("Use the Demo model") { pick("Demo") }
-                        .buttonStyle(OBTextButton())
-                        .obControl("Use the Demo model", hint: "A scripted model with no key and no network, for a first look")
-                }
-            }
         }
         // Ask each agent CLI whether it is signed in, once, when this page shows.
         .onAppear { if state.agentAccounts.isEmpty && !isStatic { state.checkAgentAccounts() } }

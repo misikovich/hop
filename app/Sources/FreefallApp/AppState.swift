@@ -153,7 +153,6 @@ final class AppState: ObservableObject {
                 active.close()
                 session = nil
                 status = .off
-                cancelFirstLook("Stopped: the mode changed.")
                 // Both continuous microphone modes need a connected session.
                 if live || wakeEnabled { connect() }
             }
@@ -416,15 +415,6 @@ final class AppState: ObservableObject {
     }
     /// The first-run dry run: nil = not run, else what happened.
     @Published var demo: DemoState = .idle
-    /// The first look (onboarding's agent page): running now. While it is,
-    /// sessions capture nothing and the brain runs the Demo model with no key.
-    var firstLook = false
-    /// What the first look did, for the agent page.
-    @Published var firstLookState: DemoState = .idle
-    /// Milliseconds from the button to the task's end, shown on the agent page.
-    @Published var firstLookMS: Int?
-    var firstLookTaskID: String?
-    var firstLookStarted: TimeInterval?
 
     enum DemoState: Equatable { case idle, running, done(planned: Int, said: String), failed(String) }
 
@@ -890,9 +880,7 @@ final class AppState: ObservableObject {
         brainReportsDecider = nil
         brainReportsRoutines = nil
         // Nothing is captured or sent before the user accepted the disclosure.
-        // The first look is the one exception: it captures nothing, its brain
-        // runs the Demo model with no keys on this Mac (OnboardingFlow.firstLookAllowed).
-        guard disclosureAccepted || firstLook else {
+        guard disclosureAccepted else {
             status = .off
             needsDisclosure = true
             showDisclosure()
@@ -904,12 +892,6 @@ final class AppState: ObservableObject {
             brainNote = why
             failPending(why)
             endLiveWithoutSession()
-            return
-        }
-        if firstLook, !OnboardingFlow.firstLookAllowed(autoStartBrain: autoStartBrain, brainURL: url.absoluteString,
-                                                       sessionOpen: false) {
-            status = .off
-            failPending("The first look needs Hop to start its own brain on this Mac (Settings > Brain).")
             return
         }
         status = .connecting
@@ -971,11 +953,11 @@ final class AppState: ObservableObject {
     /// A key or the model changed: restart the brain we started so it picks them up.
     func brainSettingsChanged() {
         if wakeEnabled { suspendWake() }
-        // Before the consent (a brain left from the first look), never connect:
-        // connect() would ask for the disclosure, and accepting it would start
-        // a capturing session before the permissions page. Stop the brain; the
-        // first connect after the consent starts it with the chosen model.
-        if !disclosureAccepted && !firstLook {
+        // Before the consent, never connect: connect() would ask for the
+        // disclosure, and accepting it would start a capturing session before
+        // the permissions page. Stop any brain; the first connect after the
+        // consent starts it with the chosen model.
+        if !disclosureAccepted {
             if brainIsRunning() { stopOwnBrain() }
             return
         }
@@ -1028,11 +1010,6 @@ final class AppState: ObservableObject {
             replayTaskID = nil
             forcedMode = nil
         }
-        if firstLook {
-            firstLookState = .failed(why)
-            endFirstLook()
-            return
-        }
         if demo == .running {
             demo = .failed(why)
             forcedMode = nil  // the next session uses the mode the user picked
@@ -1080,8 +1057,8 @@ final class AppState: ObservableObject {
         // Push to talk's last path: Apple's speech, on this Mac only.
         cfg.onDeviceSpeech = AppleOnDeviceSpeech()
         cfg.speechLocale = SpeechFallback.locale(voiceLanguage: voiceLanguage)
-        if quietSessions || firstLook {
-            cfg = Self.withoutCapture(cfg, drawOnScreen: !quietSessions)
+        if quietSessions {
+            cfg = Self.withoutCapture(cfg)
         }
         let s = ClientSession(config: cfg, overlay: overlay)
         wire(s)
@@ -1122,7 +1099,7 @@ final class AppState: ObservableObject {
                 return
             }
             self.rememberedTaskIDs.removeAll()
-            if !self.firstLook { self.sendMemory() }  // before any queued request, so its plan gets it
+            self.sendMemory()  // before any queued request, so its plan gets it
             self.sendRoutines()  // before any queued request, so "run <name>" finds it
             let queued = self.pendingText
             self.pendingText.removeAll()
@@ -1246,7 +1223,8 @@ final class AppState: ObservableObject {
     var demoSaid = ""
     var demoTaskID: String?
 
-    /// Onboarding's "Use the Demo model": the scripted model, no key, no network.
+    /// The scripted model, no key, no network: the self-test, and the
+    /// fallback when nothing else works. Never offered in the UI.
     func useDemoModel() {
         provider = "Demo"
         model = BrainLaunch.provider(named: "Demo").defaultModel
@@ -1267,34 +1245,20 @@ final class AppState: ObservableObject {
         connect()
     }
 
-    /// The first look's instant command: the brain matches it before any
-    /// model call, so it works with no model key and makes no network call.
-    static let instantDemoText = "scroll down"
+    /// Keychain accounts read for the brain we start.
+    var brainAccounts: [String] { keyAccountsForBrain }
 
-    // MARK: - First look (agent page, before the disclosure)
+    /// The model spec the brain we start gets.
+    var brainProviderSpec: String { providerSpec }
 
-    /// Offered when the app can start its own brain on this Mac and nothing is connected.
-    var firstLookAvailable: Bool {
-        OnboardingFlow.firstLookAllowed(autoStartBrain: autoStartBrain, brainURL: brainURL, sessionOpen: session != nil)
-    }
-
-    /// Keychain accounts read for the brain we start: none during the first look.
-    var brainAccounts: [String] { firstLook ? [] : keyAccountsForBrain }
-
-    /// The model spec the brain we start gets: the Demo model during the first look.
-    var brainProviderSpec: String {
-        firstLook ? BrainLaunch.spec(provider: OnboardingFlow.firstLookProvider, model: "") : providerSpec
-    }
-
-    /// A session that captures nothing: plain gray frames, no input tap, no
-    /// voice and no Keychain read. `drawOnScreen`: the companion may still
-    /// show where it would act (the first look); the self-test draws nothing.
-    static func withoutCapture(_ base: SessionConfig, drawOnScreen: Bool) -> SessionConfig {
+    /// A session that captures nothing (the self-test): plain gray frames,
+    /// no input tap, no voice, no Keychain read and nothing drawn on screen.
+    static func withoutCapture(_ base: SessionConfig) -> SessionConfig {
         var cfg = base
         cfg.captureEnabled = false
         cfg.blankFrames = true
         cfg.inputTap = false
-        cfg.flyToTargets = drawOnScreen && base.flyToTargets
+        cfg.flyToTargets = false
         cfg.speakLive = false
         cfg.speech = nil  // silent: no spoken `say`, no Keychain read for a cloud voice
         cfg.speechKey = { nil }
@@ -1302,47 +1266,8 @@ final class AppState: ObservableObject {
         return cfg
     }
 
-    /// "See it work first": "scroll down" as a dry run, before any key,
-    /// consent or permission. The brain matches it before any model call.
-    func runFirstLook() {
-        guard firstLookAvailable, !firstLook else { return }
-        firstLook = true
-        firstLookState = .running
-        firstLookMS = nil
-        firstLookTaskID = nil
-        firstLookStarted = audioClock()
-        forcedMode = .dryRun
-        pendingText = [PendingText(text: Self.instantDemoText)]
-        connect()
-    }
-
-    /// Closes the first look's session, and stops its brain while the consent
-    /// is not given. After the consent the next connect restarts the brain
-    /// with the chosen model and its keys (BrainProcess.ensure restarts on a
-    /// new model spec or new keys).
-    func endFirstLook() {
-        firstLook = false
-        forcedMode = nil
-        pendingText.removeAll()
-        session?.close()
-        session = nil
-        status = .off
-        // No Demo brain stays behind before the consent; after it, the next
-        // connect restarts the brain with the chosen model anyway.
-        if !disclosureAccepted && brainIsRunning() { stopOwnBrain() }
-    }
-
     /// Called from task updates; finishes the demo and returns to the chosen mode.
     func demoProgress(_ t: TaskUpdated) {
-        if firstLook {
-            if firstLookTaskID == nil { firstLookTaskID = t.task_id }
-            guard t.task_id == firstLookTaskID, t.state == "done" || t.state == "stopped" else { return }
-            firstLookMS = firstLookStarted.map { Int(((audioClock() - $0) * 1000).rounded()) }
-            firstLookState = t.state == "done" ? .done(planned: 0, said: "")
-                : .failed(t.notes?.last ?? "The first look stopped before it finished.")
-            endFirstLook()
-            return
-        }
         guard demo == .running else { return }
         if demoTaskID == nil { demoTaskID = t.task_id }
         guard t.task_id == demoTaskID, t.state == "done" || t.state == "stopped" else { return }
@@ -1408,14 +1333,6 @@ final class AppState: ObservableObject {
             forcedMode = nil
         }
         session?.userStop()
-        cancelFirstLook("Stopped before it finished.")
-    }
-
-    /// Ends a first look that did not finish (Stop, a mode change).
-    func cancelFirstLook(_ why: String) {
-        guard firstLook else { return }
-        firstLookState = .failed(why)
-        endFirstLook()
     }
 
     // MARK: - Audio sequencing and buffering
