@@ -207,7 +207,9 @@ LEAK_SCAN = $(GATE_PY) scripts/ci/gate.py leaks
 
 .PHONY: ci tools fmt ci-lint ci-style ci-types ci-schema ci-python ci-rust ci-swift ci-swift-lint ci-security ci-secrets ci-deps ci-workflows ci-leaks ci-conflicts
 
-ci: ci-lint ci-schema ci-python ci-rust ci-swift ci-security
+# The Mac app's gate. This fork does not ship the Windows and Linux clients,
+# so ci-rust (their Clippy, tests, cargo fmt and cargo-deny) is by hand only.
+ci: ci-lint ci-schema ci-python ci-swift ci-security
 	@echo "make ci: PASS"
 
 CI_TOOLS := tools-python tools-gitleaks tools-actionlint tools-cargo-deny
@@ -222,13 +224,12 @@ fmt: tools-python
 	$(TPY)/ruff format .
 	$(CARGO) fmt --manifest-path $(CLIENTS) --all
 
-# Lint: ruff (rules in pyproject.toml), ruff format, cargo fmt; mypy reports only.
+# Lint: ruff (rules in pyproject.toml), ruff format; mypy reports only.
 ci-lint: ci-style ci-types
 
 ci-style: tools-python venv
 	$(TPY)/ruff check .
 	$(TPY)/ruff format --check .
-	$(CARGO) fmt --manifest-path $(CLIENTS) --all --check
 
 ci-types: tools-python venv
 	@n=$$($(TPY)/mypy --python-executable $(PY) 2>&1 | grep -c ': error:' || true); \
@@ -246,9 +247,12 @@ ci-python: venv
 	@echo "line coverage (%), floor $(COV_FAIL_UNDER):"
 	$(PY) -m coverage report --format=total --fail-under=$(COV_FAIL_UNDER)
 
+# The Windows and Linux clients, by hand (not in `make ci` or CI): cargo fmt,
 # Clippy with warnings as errors (also for the Windows backends from macOS and
-# Linux), then every client test, end to end against the real brain.
-ci-rust: venv
+# Linux), every client test end to end against the real brain, and cargo-deny
+# (RustSec advisories, licenses, crates.io only).
+ci-rust: venv tools-cargo-deny
+	$(CARGO) fmt --manifest-path $(CLIENTS) --all --check
 	$(CARGO) clippy --locked --manifest-path $(CLIENTS) --workspace --all-targets -- -D warnings
 	@if ! rustup target list --toolchain $(RUST_TOOLCHAIN) --installed | grep -qx $(WINDOWS_TARGET); then \
 		echo "missing: rustup target add $(WINDOWS_TARGET) --toolchain $(RUST_TOOLCHAIN)"; exit 1; fi
@@ -256,6 +260,7 @@ ci-rust: venv
 	FREEFALL_PYTHON=$(abspath $(PY)) $(CARGO) test --locked --manifest-path $(CLIENTS)
 	# The deny patterns' timing guard (debug builds skip it).
 	$(CARGO) test --locked --release --manifest-path $(CLIENTS) -p freefall-gate --test backtracking
+	PATH="$(TOOLCHAIN_BIN):$$PATH" $(TOOLS_BIN)/cargo-deny --manifest-path $(CLIENTS) --locked check
 
 # A bare @State attribute fails to build with the macOS 27 SDK under Command
 # Line Tools (it is a macro there whose plugin ships only with Xcode, #386).
@@ -277,15 +282,14 @@ ci-secrets: tools-gitleaks
 	$(TOOLS_BIN)/gitleaks detect --source . --no-banner --redact --exit-code 1
 
 # Known vulnerabilities: every exact Python pin (pyproject.toml, all platforms
-# and extras), the DMG's hashed brain lock, the CI tools' lock; then RustSec
-# advisories, licenses and sources (crates.io only) with cargo-deny.
-ci-deps: tools-python tools-cargo-deny
+# and extras), the DMG's hashed brain lock, the CI tools' lock. (cargo-deny is
+# in ci-rust.)
+ci-deps: tools-python
 	$(TPY)/python scripts/ci/gate.py pins --out .scratch/ci/pins.txt
 	$(TPY)/pip-audit --strict --progress-spinner off --no-deps --disable-pip -r .scratch/ci/pins.txt
 	@if [ -f scripts/brain-lock.txt ]; then \
 		$(TPY)/pip-audit --strict --progress-spinner off --require-hashes --disable-pip -r scripts/brain-lock.txt; fi
 	$(TPY)/pip-audit --strict --progress-spinner off --require-hashes --disable-pip -r scripts/ci/requirements-tools.txt
-	PATH="$(TOOLCHAIN_BIN):$$PATH" $(TOOLS_BIN)/cargo-deny --manifest-path $(CLIENTS) --locked check
 
 # Workflows: actionlint, zizmor, and our policy (no pull_request_target,
 # actions pinned by commit, read-only token by default, a timeout on every

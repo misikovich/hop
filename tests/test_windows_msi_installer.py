@@ -25,9 +25,6 @@ WXS_TEXT = (PKG / "Freefall.wxs").read_text(encoding="utf-8")
 SCRIPT = (PKG / "build-msi.ps1").read_text(encoding="utf-8")
 START = (PKG / "freefall.cmd").read_text(encoding="utf-8")
 CHECK = (PKG / "check-msi.ps1").read_text(encoding="utf-8")
-WORKFLOWS = {
-    name: (ROOT / ".github/workflows" / name).read_text(encoding="utf-8") for name in ("ci.yml", "release.yml")
-}
 W = "{http://wixtoolset.org/schemas/v4/wxs}"
 UI = "{http://wixtoolset.org/schemas/v4/wxs/ui}"
 
@@ -316,10 +313,9 @@ def test_the_launcher_stops_when_the_client_fails_and_never_says_ready(tmp_path)
     assert code == 1 and "within a minute" in out and "Freefall is ready" not in out and probes == 61 and started
 
 
-def test_ci_and_release_install_check_and_remove_the_msi():
-    for name, text in WORKFLOWS.items():
-        job = re.search(r"(?ms)^  msi:\n(.*?)(?=^  [\w-]+:\n|\Z)", text).group(1)
-        assert job.index("build-msi.ps1") < job.index("check-msi.ps1"), name
+# This fork's CI and release no longer build the MSI (macOS only); the check
+# script itself is kept as upstream wrote it.
+def test_the_check_installs_checks_and_removes_the_msi():
     for needle in (
         'DisplayName -ceq "Freefall"',
         "Start Menu\\Programs\\Freefall.lnk",

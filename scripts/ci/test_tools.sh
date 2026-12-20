@@ -20,7 +20,8 @@ printf '%s\n' "$plan" | grep -q '/mypy '
 check ci-types python
 check fmt python
 check ci-secrets gitleaks
-check ci-deps 'cargo-deny python'
+check ci-deps python
+check ci-rust cargo-deny
 check ci-workflows 'actionlint python'
 stdlib_scans='leaks conflicts'
 for scan in $stdlib_scans; do
@@ -32,5 +33,5 @@ for scan in $stdlib_scans; do
   fi
 done
 check tools 'actionlint cargo-deny gitleaks python'
-check ci 'actionlint cargo-deny gitleaks python'
+check ci 'actionlint gitleaks python'
 echo "CI tool selection passed"
