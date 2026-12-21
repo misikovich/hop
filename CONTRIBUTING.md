@@ -16,7 +16,7 @@ Nothing merges unless `make ci` passes:
 
 | Part | Target | What it checks |
 | --- | --- | --- |
-| Lint | `make ci-lint` | `ruff check`, `ruff format --check`; mypy error count (report only) |
+| Lint | `make ci-lint` | `ruff check`, `ruff format --check` and `mypy` on all Python source files, including functions without annotations |
 | Schema | `make ci-schema` | `protocol/freefall-protocol.v1.json` validates and matches Python + Swift |
 | Python | `make ci-python` | pytest with line coverage at or above `COV_FLOOR` in `Makefile` |
 | Swift | `make ci-swift` | bare-`@State` lint, `swift build`, and `app/scripts/test.sh` |
