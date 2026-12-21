@@ -28,6 +28,12 @@ cd "$(dirname "$0")/.."
 
 CONFIG="${FREEFALL_CONFIG:-release}"
 SIGN_ID="${FREEFALL_SIGN_ID:-}"
+BUILD_TOOLS=0
+for arg in "$@"; do
+  case "$arg" in
+    --tools) BUILD_TOOLS=1 ;;
+  esac
+done
 OUT="build"
 # A secure timestamp needs a certificate Apple's timestamp server accepts; a local one has none.
 TIMESTAMP="--timestamp"
@@ -99,10 +105,15 @@ sign() {
 }
 
 if [ "${FREEFALL_WAKE:-0}" = 1 ]; then scripts/prepare-wake.sh; fi
-echo "==> swift build -c $CONFIG (FreefallApp, FixtureApp, freefall-client)"
-swift build -c "$CONFIG" --product FreefallApp
-swift build -c "$CONFIG" --product FixtureApp
-swift build -c "$CONFIG" --product freefall-client
+if [ "$BUILD_TOOLS" = 1 ]; then
+  echo "==> swift build -c $CONFIG (FreefallApp, FixtureApp, freefall-client)"
+  swift build -c "$CONFIG" --product FreefallApp
+  swift build -c "$CONFIG" --product FixtureApp
+  swift build -c "$CONFIG" --product freefall-client
+else
+  echo "==> swift build -c $CONFIG (FreefallApp)"
+  swift build -c "$CONFIG" --product FreefallApp
+fi
 BIN="$(swift build -c "$CONFIG" --show-bin-path)"
 
 make_app() {
@@ -133,17 +144,20 @@ make_app() {
 
 mkdir -p "$OUT"
 make_app "Hop" FreefallApp Resources/Freefall-Info.plist Resources/Freefall.entitlements Resources/AppIcon.icns
-make_app "FixtureApp" FixtureApp Resources/FixtureApp-Info.plist Resources/FixtureApp.entitlements
-# Headless client next to the apps, same signature.
-cp "$BIN/freefall-client" "$OUT/freefall-client"
-if [ -n "$SIGN_ID" ]; then
-  sign --force --options runtime "$TIMESTAMP" --sign "$SIGN_ID" "$OUT/freefall-client"
+if [ "$BUILD_TOOLS" = 1 ]; then
+  make_app "FixtureApp" FixtureApp Resources/FixtureApp-Info.plist Resources/FixtureApp.entitlements
+  cp "$BIN/freefall-client" "$OUT/freefall-client"
+  if [ -n "$SIGN_ID" ]; then
+    sign --force --options runtime "$TIMESTAMP" --sign "$SIGN_ID" "$OUT/freefall-client"
+  else
+    codesign --force --options runtime --sign - "$OUT/freefall-client"
+  fi
+  plutil -lint "$OUT/Hop.app/Contents/Info.plist" "$OUT/FixtureApp.app/Contents/Info.plist" >/dev/null
+  echo "==> done: $OUT/Hop.app $OUT/FixtureApp.app $OUT/freefall-client"
 else
-  codesign --force --options runtime --sign - "$OUT/freefall-client"
+  plutil -lint "$OUT/Hop.app/Contents/Info.plist" >/dev/null
+  echo "==> done: $OUT/Hop.app"
 fi
-
-plutil -lint "$OUT/Hop.app/Contents/Info.plist" "$OUT/FixtureApp.app/Contents/Info.plist" >/dev/null
-echo "==> done: $OUT/Hop.app $OUT/FixtureApp.app $OUT/freefall-client"
 if [ -z "$SIGN_ID" ]; then
   echo "    signing: ad hoc. Each rebuild drops macOS permissions (Screen Recording, Accessibility, Microphone)."
   echo "    make app signs with a stable identity so they stay; FREEFALL_SIGN_ID signs with a Developer ID (GUIDE.md#the-macos-app)."

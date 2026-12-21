@@ -324,19 +324,31 @@ public final class DrawOverlayController {
         NotificationCenter.default.post(name: Self.windowsChanged, object: nil)
     }
 
-    public func show() { rebuild() }
+    public var hasVisiblePanels: Bool { panels.contains { $0.isVisible } }
+    private var lastDrawingRects: [CGRect] = []
+    private var shown = false
 
-    public func hide() {
-        panels.forEach { $0.orderOut(nil) }
-        OwnWindows.setTakingClicks([], source: "drawings")
+    public func show() {
+        shown = true
+        displays = Displays.all()
+        if !store.items.isEmpty { ensurePanels() }
     }
 
-    func rebuild() {
-        for p in panels {
-            p.orderOut(nil)
-            OwnWindows.set(p.windowNumber, ignoresMouseEvents: false)
+    public func hide() {
+        shown = false
+        panels.forEach { $0.orderOut(nil) }
+        if !lastDrawingRects.isEmpty {
+            lastDrawingRects = []
+            OwnWindows.setTakingClicks([], source: "drawings")
         }
-        displays = Displays.all()
+    }
+
+    func ensurePanels() {
+        guard panels.isEmpty else {
+            panels.forEach { if !$0.isVisible { $0.orderFrontRegardless() } }
+            return
+        }
+        if displays.isEmpty { displays = Displays.all() }
         let mainH = CGDisplayBounds(CGMainDisplayID()).height
         panels = displays.map { d in
             let p = DrawPanel(display: d, mainHeight: mainH)
@@ -351,16 +363,36 @@ public final class DrawOverlayController {
         publish()
     }
 
+    func rebuild() {
+        for p in panels {
+            p.orderOut(nil)
+            OwnWindows.set(p.windowNumber, ignoresMouseEvents: false)
+        }
+        panels = []
+        displays = Displays.all()
+        if shown && !store.items.isEmpty { ensurePanels() } else { publish() }
+    }
+
     func bounds(for p: CGPoint) -> CGRect? {
         OverlayGeometry.display(for: p, in: displays).map(OverlayGeometry.frame(of:))
     }
 
-    /// One frame (main thread, 60 Hz).
+    /// One frame (main thread, called only while drawings exist or panels are visible).
     func step(pointer: CGPoint, now t: Double) {
         store.tick(t)
         let items = store.items.filter { !DrawingStore.isUnanchoredAnswer($0) }
-        let hit = items.isEmpty ? nil : DrawHitTest.hit(pointer, items: items, cards: store.cardFrames, hover: store.hover,
-                                                        time: t, bounds: bounds(for:))
+        if items.isEmpty {
+            panels.forEach { if $0.isVisible { $0.orderOut(nil); $0.ignoresMouseEvents = true } }
+            if store.hover != nil { store.hover = nil }
+            if !lastDrawingRects.isEmpty {
+                lastDrawingRects = []
+                OwnWindows.setTakingClicks([], source: "drawings")
+            }
+            return
+        }
+        if shown { ensurePanels() }
+        let hit = DrawHitTest.hit(pointer, items: items, cards: store.cardFrames, hover: store.hover,
+                                  time: t, bounds: bounds(for:))
         let hover: String? = { if case .shape(let i)? = hit { return i }; if case .close(let i)? = hit { return i }; return nil }()
         if hover != store.hover { store.hover = hover }
         let interactive = hit != nil
@@ -368,13 +400,15 @@ public final class DrawOverlayController {
             let on = interactive && OverlayGeometry.frame(of: p.display).contains(pointer)
             if p.ignoresMouseEvents == on { p.ignoresMouseEvents = !on }
         }
-        // Drive mode treats these as windows on top (OwnWindows).
         var rects = Array(store.cardFrames.values)
         if let h = store.hover, let it = items.first(where: { $0.id == h }) {
             rects.append(DrawMetrics.closeRect(for: it))
             rects += DrawHitTest.solids(it, bounds: bounds(for: it.place.anchor))
         }
-        OwnWindows.setTakingClicks(rects, source: "drawings")
+        if rects != lastDrawingRects {
+            lastDrawingRects = rects
+            OwnWindows.setTakingClicks(rects, source: "drawings")
+        }
         if t - lastTrack > 0.125, items.contains(where: { $0.window != nil || $0.onElement }) {
             lastTrack = t
             track()
@@ -516,13 +550,14 @@ struct DrawLayerView: View {
 
     func touches(_ it: DrawItem) -> Bool {
         if it.isCard {
+            let allDisplays = controller?.displays ?? []
             if it.spec.shape == .answer && it.spec.nums.isEmpty && it.spec.element == nil,
                let pinnedDisplay = store.cardDisplays[it.id] {
                 if pinnedDisplay == displayID { return true }
-                if Displays.all().contains(where: { $0.id == pinnedDisplay }) { return false }
+                if allDisplays.contains(where: { $0.id == pinnedDisplay }) { return false }
             }
             let p = it.spec.shape == .answer && it.spec.nums.isEmpty && it.spec.element == nil ? Displays.pointer : it.place.anchor
-            return bounds.contains(p) || (OverlayGeometry.display(for: p, in: Displays.all()).map {
+            return bounds.contains(p) || (OverlayGeometry.display(for: p, in: allDisplays).map {
                 OverlayGeometry.frame(of: $0) == bounds } ?? false)
         }
         return bounds.intersects(it.place.rect.insetBy(dx: -40, dy: -40)) || bounds.contains(it.place.anchor)
@@ -545,18 +580,7 @@ final class BlockMenuItem: NSMenuItem {
 /// nothing is drawn over one.
 public enum SecureFields {
     public static func rects(pid: pid_t, maxNodes: Int = 3000) -> [CGRect] {
-        var out: [CGRect] = []
-        var seen = 0
-        var stack = AXNode.application(pid: pid).windows
-        while let n = stack.popLast(), seen < maxNodes {
-            seen += 1
-            if n.isSecure {
-                if let f = n.frame { out.append(f) }
-                continue  // nothing under a password field is read
-            }
-            stack.append(contentsOf: n.children)
-        }
-        return out
+        SecureFieldMask.scanSecure(pid: pid, maxNodes: maxNodes, deadline: 0.5).rects
     }
 
     /// True when the drawing's ink would cover part of a password field.

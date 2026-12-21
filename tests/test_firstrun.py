@@ -12,13 +12,9 @@ import pytest
 from ws_test_server import APP_OWNER_TOKEN, owner_fields, socket_dir, ws_connection
 
 from freefall.cli import (
-    app_selection,
     build_parser,
-    doctor_fixes,
-    doctor_notes,
     exit_with_app,
     main,
-    selected_key_report,
     serve_notes,
 )
 from freefall.commands import Command, parse_all, parse_line
@@ -53,45 +49,6 @@ def _clear_keys(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
-def test_doctor_all_good(monkeypatch):
-    _clear_keys(monkeypatch)
-    monkeypatch.setenv("OPENROUTER_API_KEY", "x")
-    monkeypatch.setenv("OPENAI_API_KEY", "x")
-    assert doctor_fixes(ALL_OK, {"openrouter", "openai"}, set(), Config()) == []
-    assert doctor_notes(Config()) == []
-
-
-def test_doctor_explains_missing_permissions_and_keys(monkeypatch):
-    _clear_keys(monkeypatch)
-    perms = [("Screen Recording", "MISSING", ""), ("Accessibility", "ok", ""), ("Microphone", "DENIED", "")]
-    fixes = doctor_fixes(perms, set(), set(), Config(), host_app="Terminal")
-    text = "\n".join(fixes)
-    assert len(fixes) == 3
-    assert "Screen Recording is off" in text and "turn on Terminal" in text
-    assert "Privacy_ScreenCapture" in text
-    assert "Microphone is blocked for Terminal" in text
-    assert "No model is reachable" in text and "fake:demo" in text
-    assert not any("MISSING" in f for f in fixes)
-    assert "offline 'local' checker" in doctor_notes(Config())[0]
-    assert "set OPENAI_API_KEY" in doctor_notes(Config())[0]
-    # A Gemini Decision checker names the key it reads.
-    note = doctor_notes(Config(decider="gemini-decision"))[0]
-    assert "gemini-decision has no key" in note and "set GEMINI_API_KEY" in note and "OPENAI" not in note
-
-
-def test_doctor_points_to_a_model_you_have_a_key_for(monkeypatch):
-    _clear_keys(monkeypatch)
-    monkeypatch.setenv("GEMINI_API_KEY", "x")
-    fixes = doctor_fixes(ALL_OK, {"gemini"}, set(), Config(provider="anthropic:claude-haiku-5-5"))
-    assert any("needs ANTHROPIC_API_KEY" in f and "--provider gemini:" in f for f in fixes)
-
-
-def test_doctor_local_server_counts_as_a_model(monkeypatch):
-    _clear_keys(monkeypatch)
-    fixes = doctor_fixes(ALL_OK, set(), {"ollama"}, Config(provider="ollama:llama3", decider="local"))
-    assert fixes == []
-
-
 def test_serve_falls_back_to_local_decider(monkeypatch):
     _clear_keys(monkeypatch)
     cfg = Config(provider="fake:demo", decider="openai:gpt-6-luna")
@@ -107,21 +64,19 @@ def test_serve_falls_back_to_local_decider(monkeypatch):
 def test_openai_responses_key(monkeypatch, env):
     _clear_keys(monkeypatch)
     provider = "openai-responses:test"
-    cfg = Config(provider=provider, decider=f"structured:{provider}")
+    cfg = Config(provider=provider, decider=f"openai:{provider.split(':', 1)[1]}")
     if env == "TEST_OPENAI_KEY":
         cfg.set_key_env("openai", env)
     if env:
         monkeypatch.setenv(env, "synthetic-key")
 
-    report = "\n".join(selected_key_report(cfg, None, None))
     notes = "\n".join(serve_notes(cfg))
-    assert "synthetic-key" not in report + notes
+    assert "synthetic-key" not in notes
     if env:
-        assert cfg.decider == f"structured:{provider}"
-        assert f"${env}" in report and f"uses {env}" in notes
+        assert f"uses {env}" in notes
     else:
         assert cfg.decider == "local"
-        assert "NOT set" in report and "needs OPENAI_API_KEY" in notes
+        assert "needs OPENAI_API_KEY" in notes
 
 
 def test_serve_dictates_with_deepseek_only_when_it_is_the_planner(monkeypatch):
@@ -160,20 +115,6 @@ def test_serve_without_key_says_who_should_supply_it(monkeypatch):
     assert "export OPENROUTER_API_KEY=" in note and "reach only the brain the app starts" in note
 
 
-@pytest.mark.parametrize("platform", ["linux", "win32"])
-def test_missing_key_advice_matches_preview_platform(monkeypatch, platform):
-    _clear_keys(monkeypatch)
-    monkeypatch.delenv("FREEFALL_APP_KEYS", raising=False)
-    monkeypatch.setattr("sys.platform", platform)
-    note = serve_notes(Config(provider="openrouter:x/y", decider="local"))[-1]
-    assert "needs OPENROUTER_API_KEY" in note and "Hop.app" not in note
-    if platform == "win32":
-        assert "user environment variables" in note and "export " not in note
-        assert "restart" in note
-    else:
-        assert "export OPENROUTER_API_KEY=" in note
-
-
 class _Run:
     def __init__(self, provider, has_key):
         self.provider, self.has_key, self.calls = provider, has_key, []
@@ -185,36 +126,6 @@ class _Run:
         if argv[0].endswith("defaults"):
             return SimpleNamespace(returncode=0 if self.provider else 1, stdout=(self.provider or "") + "\n")
         return SimpleNamespace(returncode=0 if self.has_key else 44, stdout="")
-
-
-def test_doctor_names_the_selected_model_and_its_key(monkeypatch):
-    _clear_keys(monkeypatch)
-    monkeypatch.setenv("FREEFALL_KEYCHAIN_SERVICE", "ai.hop.test")
-    run = _Run("OpenRouter", True)
-    app = app_selection(run)
-    assert app == ("OpenRouter", True)
-    keychain_call = run.calls[1]
-    assert keychain_call[:2] == ["/usr/bin/security", "find-generic-password"]
-    assert "-w" not in keychain_call and "-g" not in keychain_call  # never reads the secret
-    assert keychain_call[keychain_call.index("-s") + 1] == "ai.hop.test"
-    lines = selected_key_report(Config(provider="openrouter:x/y"), *app)
-    assert lines[0] == (
-        "Selected model: openrouter:x/y. FAIL: its key OPENROUTER_API_KEY is NOT set in this terminal, "
-        "so every request to a brain started here fails."
-    )
-    assert "saved in the Keychain" in lines[1] and "only to the brain the app starts" in lines[1]
-
-    monkeypatch.setenv("OPENROUTER_API_KEY", FAKE_OR_KEY)
-    lines = selected_key_report(Config(provider="openrouter:x/y"), *app_selection(_Run("OpenRouter", False)))
-    assert "available here (from $OPENROUTER_API_KEY)" in lines[0]
-    assert "no OPENROUTER_API_KEY is saved in the app" in lines[1]
-    assert not any("sk-or" in line for line in lines)
-
-    assert selected_key_report(Config(provider="fake:demo"), *app_selection(_Run("Demo", True))) == [
-        "Selected model: fake:demo (needs no key)",
-        "Hop.app uses Demo, which needs no key.",
-    ]
-    assert app_selection(_Run(None, True)) == (None, None)  # app never opened
 
 
 def test_brain_exits_when_the_app_closes_its_stdin(monkeypatch):
@@ -234,18 +145,6 @@ def test_brain_exits_when_the_app_closes_its_stdin(monkeypatch):
 def test_serve_parser_accepts_provider_flags():
     args = build_parser().parse_args(["serve", "--port", "9999", "--provider", "fake:demo", "--decider", "local"])
     assert args.port == 9999 and args.provider == "fake:demo"
-
-
-def test_serve_treats_off_and_none_pointer_as_disabled(monkeypatch, capsys):
-    async def fake_serve(*args, **kwargs):
-        return None
-
-    monkeypatch.setattr("freefall.server.serve", fake_serve)
-    for value in ("off", "none"):
-        args = build_parser().parse_args(["serve", "--provider", "fake:demo", "--decider", "local", "--pointer", value])
-        assert args.func(args) in (None, 0)
-    captured = capsys.readouterr()
-    assert "unknown pointer" not in captured.err and captured.out.count("brain listening on") == 2
 
 
 def test_demo_script_is_valid_and_harmless():
@@ -309,8 +208,7 @@ async def _session(cfg, mode):
                 ws,
                 "session.create",
                 mode=mode,
-                modes=["dry-run", "background", "drive"],
-                drive_consent=True,
+                modes=["dry-run", "background"],
                 **owner_fields(),
             )
             await ws.send(_frame())
@@ -320,12 +218,11 @@ async def _session(cfg, mode):
             yield ws, next(iter(hub.sessions))
 
 
-@pytest.mark.parametrize("mode", ["background", "drive"])
-def test_scripted_model_never_acts_outside_dry_run(mode):
-    """Demo picked, Drive allowed: the scripted click and typing must not reach a real app."""
+def test_scripted_model_never_acts_outside_dry_run():
+    """Demo picked: the scripted click and typing must not reach a real app."""
 
     async def run():
-        async with _session(Config(provider="fake:demo", decider="local"), mode) as (ws, s):
+        async with _session(Config(provider="fake:demo", decider="local"), "background") as (ws, s):
             await _send(ws, "input.text.append", text="hi")
             async with asyncio.timeout(5):
                 while True:
@@ -335,10 +232,9 @@ def test_scripted_model_never_acts_outside_dry_run(mode):
                         assert ev["data"]["code"] == "dry_run_only", ev
                         assert "dry-run only" in ev["data"]["message"]
                         break
-            # The MCP/control path and a per-task provider override are refused too.
             with pytest.raises(DryRunOnly):
-                await s.call("run_task", text="hi", mode=mode)
-            assert s.job is None and s.mode == mode
+                await s.start("hi", mode="background")
+            assert s.job is None and s.mode == "background"
 
     asyncio.run(run())
 
@@ -347,7 +243,7 @@ def test_per_task_scripted_provider_refused_outside_dry_run():
     async def run():
         async with _session(Config(provider="openrouter:some/model", decider="local"), "background") as (_, s):
             with pytest.raises(DryRunOnly):
-                await s.call("run_task", text="hi", provider="fake:demo")
+                await s.start("hi", provider="fake:demo")
             assert s.job is None
 
     asyncio.run(run())
@@ -373,26 +269,6 @@ def test_serve_explains_a_busy_port_on_any_platform(monkeypatch, capsys):
     monkeypatch.setattr(server, "serve", busy)
     assert main(["serve", "--port", "8799", "--provider", "fake:demo"]) == 2
     assert "port 8799 is already in use" in capsys.readouterr().err
-
-
-def test_cli_refuses_live_with_scripted_model(capsys):
-    assert main(["run", "--live", "--yes-live", "--provider", "fake:demo", "--text", "hi", "--no-tap"]) == 2
-    assert "dry-run only" in capsys.readouterr().out
-
-
-def test_cli_live_without_a_terminal_aborts_cleanly(monkeypatch, capsys):
-    """--live with no terminal for the confirmation aborts instead of raising EOFError."""
-
-    def no_tty(prompt=""):
-        raise EOFError
-
-    def fail_run(*args, **kwargs):
-        raise AssertionError("_run_async should not be reached without a terminal")
-
-    monkeypatch.setattr("builtins.input", no_tty)
-    monkeypatch.setattr("freefall.cli._run_async", fail_run)
-    assert main(["run", "--live", "--provider", "openai:gpt-test", "--text", "hi"]) == 2
-    assert "no terminal" in capsys.readouterr().out
 
 
 def test_voice_that_stays_on_this_mac_is_never_moved_to_deepseek(monkeypatch):

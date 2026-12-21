@@ -11,7 +11,7 @@ import Testing
         #expect(BrainLaunch.spec(provider: "Demo", model: "") == "fake:demo")
         #expect(BrainLaunch.spec(provider: "openai", model: "gpt-6-luna") == "openai:gpt-6-luna")
         #expect(BrainLaunch.keyAccounts == ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY",
-                                            "DEEPSEEK_API_KEY", "TYPESAFE_API_KEY"])
+                                            "DEEPSEEK_API_KEY"])
         #expect(BrainLaunch.spec(provider: "DeepSeek", model: "") == "deepseek:deepseek-flash")
         #expect(BrainLaunch.provider(named: "Demo").keyAccount == nil)
     }
@@ -25,22 +25,11 @@ import Testing
         #expect(!BrainLaunch.brainKeyAccounts(provider: "OpenAI", liveProvider: "openai:x").contains("OPENROUTER_API_KEY"))
     }
 
-    @Test func aJevDeciderGetsItsKeyWithoutBeingThePlanner() {
-        // Direct Jev: the brain needs TYPESAFE_API_KEY, not a planner key.
-        #expect(BrainLaunch.brainKeyAccounts(provider: "Demo", liveProvider: "gemini-live:x", decider: "jev")
-            == ["GEMINI_API_KEY", "OPENAI_API_KEY", "TYPESAFE_API_KEY"])
-        #expect(BrainLaunch.brainKeyAccounts(provider: "OpenAI", liveProvider: "openai:x", decider: "jev:jev-1.14")
-            == ["OPENAI_API_KEY", "TYPESAFE_API_KEY"])
-        // Jev through OpenRouter uses the OpenRouter key.
-        #expect(BrainLaunch.brainKeyAccounts(provider: "Demo", liveProvider: "gemini-live:x",
-                                             decider: "jev:openrouter:typesafe/jev-1.14")
-            == ["GEMINI_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY"])
-        // Composite and structured specs add every backend's key.
-        #expect(BrainLaunch.deciderKeyAccounts("composite:jev|openai:gpt-6-luna") == ["TYPESAFE_API_KEY", "OPENAI_API_KEY"])
-        #expect(BrainLaunch.deciderKeyAccounts("structured:anthropic:claude-haiku-5-5") == ["ANTHROPIC_API_KEY"])
-        // Unrelated deciders add nothing.
+    @Test func deciderKeyAccountsCoverSupportedDeciders() {
+        #expect(BrainLaunch.brainKeyAccounts(provider: "Demo", liveProvider: "gemini-live:x", decider: "openai:gpt-6-luna")
+            == ["GEMINI_API_KEY", "OPENAI_API_KEY"])
         #expect(BrainLaunch.deciderKeyAccounts("local") == [] && BrainLaunch.deciderKeyAccounts(nil) == [])
-        #expect(BrainLaunch.deciderKeyAccounts("nemotron") == [])
+        #expect(BrainLaunch.deciderKeyAccounts("anthropic:claude-haiku-5-5") == ["ANTHROPIC_API_KEY"])
     }
 
     @Test func childEnvironmentCarriesKeychainKeysAndStripsInheritedOnes() {
@@ -113,21 +102,13 @@ import Testing
     }
 
     @Test func demoModelAlwaysGetsADryRun() {
-        // Demo picked with Drive allowed: the scripted click and typing must stay a dry run
-        // (or Guide, which never acts and refuses those lines in the executor).
         for requested in InputMode.allCases {
-            for consent in [false, true] {
-                #expect(BrainLaunch.effectiveMode(requested: requested, provider: "Demo", driveConsent: consent)
-                        == (requested == .guide ? .guide : .dryRun))
-            }
+            #expect(BrainLaunch.effectiveMode(requested: requested, provider: "Demo") == .dryRun)
         }
         #expect(BrainLaunch.provider(named: "Demo").scripted)
         #expect(BrainLaunch.providers.filter(\.scripted).map(\.name) == ["Demo"])
-        // Real models keep the requested mode; Drive still needs consent.
-        #expect(BrainLaunch.effectiveMode(requested: .drive, provider: "OpenAI", driveConsent: true) == .drive)
-        #expect(BrainLaunch.effectiveMode(requested: .drive, provider: "OpenAI", driveConsent: false) == .background)
-        #expect(BrainLaunch.effectiveMode(requested: .background, provider: "Local", driveConsent: false) == .background)
-        #expect(BrainLaunch.effectiveMode(requested: .dryRun, provider: "Gemini", driveConsent: true) == .dryRun)
+        #expect(BrainLaunch.effectiveMode(requested: .background, provider: "Local") == .background)
+        #expect(BrainLaunch.effectiveMode(requested: .dryRun, provider: "Gemini") == .dryRun)
     }
 
     @Test func onlyLocalURLsAreStarted() {
@@ -261,5 +242,31 @@ import Testing
         #expect(BrainLaunch.explain(logTail: "PermissionError: ~/.hop must be private (0700)", port: 1).contains("chmod 700"))
         #expect(BrainLaunch.explain(logTail: "boom\nValueError: bad provider\n\n", port: 1) == "The brain stopped: ValueError: bad provider")
         #expect(BrainLaunch.explain(logTail: "", port: 1).contains("brain.log"))
+    }
+
+    @Test(arguments: ["", "local-brain", "http://localhost:8765/v1/session", "ws:/v1/session", "ws://localhost:99999"])
+    func brainURLRejectsInvalidWebSockets(_ value: String) {
+        #expect(BrainLaunch.sessionURL(value) == nil)
+    }
+
+    @Test(arguments: ["ws://127.0.0.1:8765/v1/session", "wss://brain.example/v1/session"])
+    func brainURLAcceptsLocalAndSecureRemoteWebSockets(_ value: String) {
+        #expect(BrainLaunch.sessionURL(" \(value) \n")?.absoluteString == value)
+    }
+
+    @Test func localDefaultsToTheModelTheReadmeRecommends() {
+        #expect(BrainLaunch.provider(named: "Local").defaultModel == "qwen3-vl:4b-instruct")
+        #expect(BrainLaunch.spec(provider: "Local", model: "") == "ollama:qwen3-vl:4b-instruct")
+        #expect(BrainLaunch.spec(provider: "Local", model: "llava") == "ollama:llava", "a chosen model still wins")
+    }
+
+    @Test func onboardingNamesTheExactPullCommand() {
+        let empty = BrainLaunch.localPullHint(model: "")
+        #expect(empty.contains("ollama pull qwen3-vl:4b-instruct once in Terminal (a 3.3 GB download)"))
+        #expect(empty.contains("Hop never downloads it for you."))
+        #expect(BrainLaunch.localPullHint(model: "qwen3-vl:4b-instruct") == empty)
+        let other = BrainLaunch.localPullHint(model: " llava:13b ")
+        #expect(other.contains("ollama pull llava:13b once in Terminal."))
+        #expect(!other.contains("GB"), "the size is known only for the default")
     }
 }

@@ -255,7 +255,7 @@ def test_cli_reasoning_effort_flag_and_serve_notes():
     from freefall import cli
 
     parser = cli.build_parser()
-    for cmd in ("serve", "run"):
+    for cmd in ("serve",):
         for choice in ("off", "low", "medium", "high"):
             args = parser.parse_args([cmd, "--reasoning-effort", choice])
             cfg = cli._config_from_args(args)
@@ -267,7 +267,11 @@ def test_cli_reasoning_effort_flag_and_serve_notes():
 
 def test_other_providers_honor_reasoning_effort(monkeypatch, tmp_path):
     from freefall.config import Config
-    from freefall.providers import anthropic, chatgpt, deepseek, gemini, openai_responses
+    import freefall.providers.anthropic as anthropic
+    import freefall.providers.chatgpt as chatgpt
+    import freefall.providers.deepseek as deepseek
+    import freefall.providers.gemini as gemini
+    import freefall.providers.openai_responses as openai_responses
 
     monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-ds-test")
     monkeypatch.setenv("OPENAI_API_KEY", "sk-oa-test")

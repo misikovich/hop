@@ -24,16 +24,15 @@ import pytest
 
 from freefall.commands import parse_line
 from freefall.decide.base import Answer
-from freefall.decide.fake import FakeDecider
+from decide_stub import FakeDecider
 from freefall.safety.gate import SafetyGate, normalized_score
-from brain_host import as_brain_host
 
 
 @pytest.fixture(autouse=True)
 def _mac_brain(monkeypatch):
+    pass
     # The gates in this file name macOS: the brain reads key names like a Mac
     # on every runner (tests/conftest.py).
-    as_brain_host(monkeypatch, "macos")
 
 
 class _StubDecider:

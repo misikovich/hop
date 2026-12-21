@@ -62,7 +62,7 @@ struct OnboardingView: View {
         .frame(width: Self.size.width, height: Self.size.height)
         .ignoresSafeArea()
         .onAppear {
-            perms.poll()
+            if flow.step == .permissions { perms.poll() } else { perms.refresh() }
             mic.refresh()
             apps = SettingsView.appChoices(state.privateApp)
             if !isStatic { remember(flow.step) }
@@ -71,7 +71,10 @@ struct OnboardingView: View {
             perms.stopPolling()
             state.testVoice?.stop()
         }
-        .onChange(of: flow.step) { _, step in if !isStatic { remember(step) } }
+        .onChange(of: flow.step) { _, step in
+            if step == .permissions { perms.poll() } else { perms.stopPolling() }
+            if !isStatic { remember(step) }
+        }
         // Back from System Settings: pick up a switch turned on there.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             mic.refresh()

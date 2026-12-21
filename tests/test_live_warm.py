@@ -9,7 +9,7 @@ import asyncio
 import pytest
 
 from freefall.config import Config
-from freefall.live.fake import FakeLiveBackend
+from live_stub import FakeLiveBackend
 from freefall.server.session import Session
 
 

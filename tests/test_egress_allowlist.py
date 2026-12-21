@@ -28,8 +28,6 @@ def _cfg(**kw):
         ("decider", "none"),
         ("provider", "ollama:llama3"),  # the default address is loopback
         ("provider", "lmstudio:x"),
-        ("decider", "nemotron"),  # its default server is 127.0.0.1
-        ("decider", "structured:ollama:llama3"),
         ("live provider", "gemini-live:gemini-4-live"),
     ],
 )
@@ -63,9 +61,6 @@ def test_a_self_hosted_server_off_this_computer_is_not_local():
     cfg = _cfg(base_urls={**Config().base_urls, "ollama": "http://10.0.0.5:11434/v1"})
     with pytest.raises(ValueError, match="not allowed"):
         egress.check("provider", "ollama:llama3", cfg)
-    cfg.base_urls["nemotron"] = "https://decide.example.com/v1"
-    with pytest.raises(ValueError, match="not allowed"):
-        egress.check("decider", "nemotron", cfg)
 
 
 def test_the_users_allowlist_widens_the_choice():
@@ -87,22 +82,17 @@ def test_a_malformed_choice_is_refused(bad):
         egress.check("provider", bad, _cfg())
 
 
-def test_an_mcp_caller_cannot_route_a_task_to_an_unconfigured_cloud():
-    async def run():
-        async with _session(_cfg(), "dry-run") as (_, s):
-            for args in (
-                {"provider": "openrouter:google/gemini-3.1-flash-lite"},
-                {"decider": "jev"},
-                {"provider": "fake:demo", "decider": "openai:gpt-6-luna"},
-            ):
-                with pytest.raises(ValueError, match="not allowed"):
-                    await s.call("run_task", text="open notes", **args)
-                assert s.job is None  # refused before any work, not downgraded
-            # The configured and local ones still run.
-            out = await s.call("run_task", text="open notes", provider="fake:demo", decider="heuristic")
-            assert out is not None
-
-    asyncio.run(run())
+def test_an_unowned_caller_cannot_route_a_task_to_an_unconfigured_cloud():
+    cfg = _cfg()
+    for kind, spec in (
+        ("provider", "openrouter:google/gemini-3.1-flash-lite"),
+        ("decider", "jev"),
+        ("decider", "openai:gpt-6-luna"),
+    ):
+        with pytest.raises(ValueError, match="not allowed"):
+            egress.check(kind, spec, cfg)
+    assert egress.check("provider", "fake:demo", cfg) == "fake:demo"
+    assert egress.check("decider", "heuristic", cfg) == "heuristic"
 
 
 def test_live_start_refuses_a_provider_the_user_did_not_configure():

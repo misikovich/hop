@@ -1,4 +1,4 @@
-"""scripts/ci/release_files.py: only installers, the cask, the SBOM and
+"""scripts/ci/release_files.py: only Hop-macOS.dmg, the cask, the SBOM and
 SHA256SUMS reach a release, and release.yml checks dist/ before uploading it."""
 
 from __future__ import annotations
@@ -28,8 +28,6 @@ def make(dist: Path, names: list[str], sums: dict[str, str] | None = None) -> Pa
 
 RELEASE = [
     "Hop-macOS.dmg",
-    "Freefall-linux-x86_64.AppImage",
-    "Freefall-windows-x64.msi",
     "freefall-sbom.spdx.json",
 ]
 
@@ -67,8 +65,8 @@ def test_no_installer_fails(tmp_path):
 def test_sha256sums_must_match_the_files_exactly(tmp_path):
     good = {n: hashlib.sha256(n.encode()).hexdigest() for n in RELEASE}
     missing = dict(good)
-    del missing["Freefall-windows-x64.msi"]
-    assert "SHA256SUMS does not list Freefall-windows-x64.msi" in release_files.problems(
+    del missing["freefall-sbom.spdx.json"]
+    assert "SHA256SUMS does not list freefall-sbom.spdx.json" in release_files.problems(
         make(tmp_path / "a", RELEASE, missing)
     )
     wrong = dict(good, **{"Hop-macOS.dmg": "0" * 64})

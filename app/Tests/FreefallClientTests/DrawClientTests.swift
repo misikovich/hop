@@ -1,8 +1,16 @@
 import CoreGraphics
 import Foundation
+import SwiftUI
 import Testing
 @testable import FreefallClient
 @testable import FreefallCore
+
+@MainActor
+func renderTestImage<V: View>(_ view: V, size: CGSize, scale: CGFloat = 1) -> CGImage? {
+    let renderer = ImageRenderer(content: view.frame(width: size.width, height: size.height))
+    renderer.scale = scale
+    return renderer.cgImage
+}
 
 /// Drawing on screen, client side (docs/draw.md). Offline: no capture, no
 /// shown windows, no real screen reads (the window and password-field lookup
@@ -15,8 +23,8 @@ import Testing
         while !cond() && Date() < end { try? await Task.sleep(nanoseconds: 10_000_000) }
     }
 
-    /// A Guide session with an overlay (never shown) and a fake screen.
-    func session(fields: [CGRect] = [], mode: InputMode = .guide) -> (ClientSession, Box<[(String, ExecOutcome)]>, Box<[DrawEvent]>) {
+    /// A session with an overlay (never shown) and a fake screen.
+    func session(fields: [CGRect] = [], mode: InputMode = .dryRun) -> (ClientSession, Box<[(String, ExecOutcome)]>, Box<[DrawEvent]>) {
         var cfg = SessionConfig()
         cfg.mode = mode
         cfg.inputTap = false
@@ -32,7 +40,7 @@ import Testing
 
     final class Box<T> { var value: T; init(_ v: T) { value = v } }
 
-    func run(_ s: ClientSession, _ done: Box<[(String, ExecOutcome)]>, _ lines: [String], mode: String = "guide") async {
+    func run(_ s: ClientSession, _ done: Box<[(String, ExecOutcome)]>, _ lines: [String], mode: String = "dry-run") async {
         let before = done.value.count
         s.queue += lines.enumerated().map { WireCommand(cmdID: "c\(before + $0.offset)", line: $0.element, mode: mode) }
         s.pump()
@@ -220,7 +228,7 @@ import Testing
                      place: DrawPlacement(rect: .zero, anchor: .zero), start: 0),
         ]
         let view = DrawLayerContent(items: items, time: 2, bounds: CGRect(x: 0, y: 0, width: 600, height: 400), reduceMotion: true)
-        let image = DrawShots.render(view, size: CGSize(width: 600, height: 400), scale: 1)
+        let image = renderTestImage(view, size: CGSize(width: 600, height: 400), scale: 1)
         #expect(image != nil && image!.width == 600)
     }
 

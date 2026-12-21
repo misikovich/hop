@@ -1,22 +1,8 @@
 """Decider registry.
 
 Specs:
-  local                          offline heuristics (default, no network)
-  openai:gpt-6-luna              OpenAI Decisions API
-  gemini-decision[:<model>]      Google Gemini Decisions API (gemini-decision-2
-                                 by default, or gemini-decision-1); also
-                                 spelled gemini:gemini-decision-2
-  structured:<provider spec>     JSON answers from any provider, e.g.
-                                 structured:openrouter:google/gemini-2.5-flash
-  jev[:<model>]                  TypeSafe Jev (optional)
-  jev:openrouter:<model>         Jev through OpenRouter's Decisions API,
-                                 e.g. jev:openrouter:typesafe/jev-1.14
-  nemotron[:<model>]             NVIDIA Nemotron 3.5 Decision on your own
-                                 vLLM or SGLang server (text only, no key)
-  composite:<primary>|<fallback>[|...]
-                                 confidence-gated cascade; only uncertain
-                                 questions go to the next backend, e.g.
-                                 composite:jev:openrouter:typesafe/jev-1.14|openai:gpt-6-luna
+  local              offline heuristics (no network)
+  openai:gpt-6-luna  OpenAI Decisions API
 """
 
 from __future__ import annotations
@@ -33,19 +19,9 @@ DECIDERS: dict[str, str] = {
     "local": "local",
     "heuristic": "local",
     "none": "local",
-    "fake": "fake",
     "openai": "openai_decisions",
     "openai-decisions": "openai_decisions",
     "decisions": "openai_decisions",
-    "gemini-decision": "gemini_decisions",
-    # gemini:gemini-decision-2, spelled like openai:gpt-6-luna (public #1564, VIKSIT-GARG).
-    "gemini": "gemini_decisions",
-    "structured": "structured",
-    "jev": "jev",
-    "typesafe": "jev",
-    "nemotron": "nemotron",
-    "composite": "composite",
-    "cascade": "composite",
 }
 
 

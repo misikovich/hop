@@ -77,9 +77,9 @@ def test_only_named_hosted_keeps_unnamed_jobs_on_this_computer(env, capsys):
 
 
 def test_only_named_hosted_keeps_what_the_user_named(env):
-    env.setenv("FREEFALL_DECIDER", "structured:anthropic:claude-haiku-5")
+    env.setenv("FREEFALL_DECIDER", "openai:gpt-6-luna")
     cfg = serve_config(env, "--only-named-hosted", "--stt", HOSTED_STT)
-    assert (cfg.decider, cfg.stt) == ("structured:anthropic:claude-haiku-5", HOSTED_STT)
+    assert (cfg.decider, cfg.stt) == ("openai:gpt-6-luna", HOSTED_STT)
     assert cfg.kept_local == []
 
 
@@ -131,13 +131,6 @@ def test_speech_to_text_turned_off_stays_off_with_a_deepseek_planner(env):
     args = cli.build_parser().parse_args(["serve", "--provider", "deepseek:deepseek-v4"])
     args.func(args)
     assert seen["cfg"].stt == "deepseek:asr"
-
-
-def test_the_linux_appimage_starts_its_brain_with_only_named_hosted():
-    app_run = (Path(__file__).resolve().parents[1] / "clients/linux/packaging/AppRun").read_text()
-    code = [ln.strip() for ln in app_run.splitlines() if not ln.strip().startswith("#")]
-    assert "( brain --only-named-hosted ) &" in code
-    assert 'brain) shift; brain "$@" ;;' in code  # `Freefall.AppImage brain` by hand: unchanged
 
 
 def test_session_created_reports_speech_to_text():

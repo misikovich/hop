@@ -14,11 +14,22 @@ public enum ElementReader {
     ])
 
     public static func snapshot(_ n: AXNode) -> ElementSnapshot? {
-        let role = n.role
-        guard !role.isEmpty, let f = n.frame else { return nil }  // gone, or not on screen
-        let name = [n.title, n.label, n.string("AXPlaceholderValue") ?? "", n.identifier].joined(separator: "\u{1F}")
+        let map = n.attrs([
+            kAXRoleAttribute, kAXPositionAttribute, kAXSizeAttribute,
+            kAXTitleAttribute, kAXDescriptionAttribute, "AXPlaceholderValue",
+            kAXIdentifierAttribute, kAXEnabledAttribute,
+        ])
+        guard let role = AXNode.stringValue(map[kAXRoleAttribute]), !role.isEmpty,
+              let f = AXNode.rectValue(pos: map[kAXPositionAttribute], size: map[kAXSizeAttribute]) else { return nil }
+        let name = [
+            AXNode.stringValue(map[kAXTitleAttribute]) ?? "",
+            AXNode.stringValue(map[kAXDescriptionAttribute]) ?? "",
+            AXNode.stringValue(map["AXPlaceholderValue"]) ?? "",
+            AXNode.stringValue(map[kAXIdentifierAttribute]) ?? "",
+        ].joined(separator: "\u{1F}")
+        let enabled = (map[kAXEnabledAttribute] as? Bool) ?? true
         return ElementSnapshot(role: role, name: name, frame: [Double(f.minX), Double(f.minY), Double(f.width), Double(f.height)],
-                               enabled: n.enabled, pid: n.pid)
+                               enabled: enabled, pid: n.pid)
     }
 
     /// The numbered table for one frame: actionable and enabled first, at most `limit`.

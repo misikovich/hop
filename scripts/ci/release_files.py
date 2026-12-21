@@ -14,7 +14,7 @@ import hashlib
 import sys
 from pathlib import Path
 
-INSTALLERS = ("Hop-macOS.dmg", "Freefall-linux-x86_64.AppImage", "Freefall-windows-x64.msi")
+INSTALLERS = ("Hop-macOS.dmg",)
 ALLOWED = frozenset(INSTALLERS + ("freefall.rb", "freefall-sbom.spdx.json", "SHA256SUMS"))
 
 

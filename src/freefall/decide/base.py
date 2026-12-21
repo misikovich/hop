@@ -1,21 +1,13 @@
-"""Decider contract: bounded, typed judgments answered by a fast backend.
+"""Decider contract and shared answer validation.
 
-Backends: OpenAI Decisions API (`openai:<model>`), Google's Gemini Decisions
-API (`gemini-decision[:<model>]`), structured output on any
-provider (`structured:<provider spec>`), TypeSafe Jev (`jev:...`), Nemotron
-Decision on your own server (`nemotron[:<model>]`), the confidence-gated
-cascade (`composite:<primary>|<fallback>` in `decide/composite.py`) and the
-offline `local` heuristic decider in `decide/local.py`.
-
-Adapter convention: each backend module exposes
-`create(spec_rest: str, config) -> Decider`, where `spec_rest` is the decider
-string after the first colon (for "structured:openrouter:x/y" it is
-"openrouter:x/y").
+Backends: OpenAI Decisions API (`openai:<model>`) and the offline `local`
+heuristic decider (`decide/local.py`).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from time import perf_counter
 from typing import Literal, Protocol, Sequence, runtime_checkable
 
 from ..types import Frame
@@ -31,15 +23,15 @@ __all__ = [
     "risk",
     "needs_replan",
     "MalformedDecision",
+    "validate",
+    "levels",
+    "number",
+    "answers",
 ]
 
 
 class MalformedDecision(ValueError):
-    """The backend answered, but with nothing usable: an error status, no
-    JSON, an empty or incomplete answer set, a wrong type or an out-of-range
-    value. Unlike a backend that cannot be reached, this fails closed: the
-    safety gate asks instead of falling back to the offline check. The
-    message never carries the reply body or the URL."""
+    """The backend answered, but with nothing usable; fails closed in the gate."""
 
 
 @dataclass
@@ -55,13 +47,13 @@ class Question:
 class Answer:
     name: str
     kind: str
-    probability: float | None = None  # predicate
-    choice: str | None = None  # choice
+    probability: float | None = None
+    choice: str | None = None
     probabilities: dict[str, float] | None = None
-    score: float | None = None  # score (0 .. levels-1; may be fractional)
+    score: float | None = None
     latency_ms: float = 0.0
     backend: str = ""
-    confidence: float | None = None  # choice confidence when the backend reports it (Decisions API)
+    confidence: float | None = None
 
 
 @runtime_checkable
@@ -78,8 +70,77 @@ class Decider(Protocol):
     ) -> list[Answer]: ...
 
 
-# The five standard questions. Builders keep wording in one place
-# so every backend sees identical instructions.
+def validate(questions):
+    if len({q.name for q in questions}) != len(questions):
+        raise ValueError("Duplicate question name")
+    for q in questions:
+        if not q.name or q.kind not in ("predicate", "choice", "score"):
+            raise ValueError("Invalid question")
+        if q.kind == "choice" and (not q.options or len(set(q.options)) != len(q.options) or len(q.options) < 2):
+            raise ValueError("Provide at least two distinct options")
+        if q.kind == "score" and q.levels is not None and (type(q.levels) is not int or not 2 <= q.levels <= 10):
+            raise ValueError("Provide 2 to 10 score levels")
+
+
+def levels(q):
+    return [f"Level {i} on a scale from 0 to {(q.levels or 5) - 1}" for i in range(q.levels or 5)]
+
+
+def number(value, maximum=1):
+    if type(value) not in (float, int) or not 0 <= value <= maximum:
+        raise ValueError("Invalid decision value")
+    return float(value)
+
+
+def _field(row, key):
+    if not isinstance(row, dict):
+        raise ValueError("Invalid decision answer")
+    try:
+        return row[key]
+    except KeyError:
+        raise ValueError(f"Missing {key} in decision answer") from None
+
+
+def answers(questions, rows, backend, start):
+    if not isinstance(rows, (list, tuple)):
+        raise ValueError("Decision answers must be a list")
+    if any(not isinstance(row, dict) or not isinstance(row.get("name"), str) for row in rows):
+        raise ValueError("Invalid decision answer")
+    by_name = {row["name"]: row for row in rows}
+    if len(rows) != len(questions) or set(by_name) != {q.name for q in questions}:
+        raise ValueError("Incomplete or duplicate decision answers")
+    elapsed = (perf_counter() - start) * 1000
+    result = []
+    for q in questions:
+        row = by_name[q.name]
+        if row.get("type", q.kind) != q.kind:
+            raise ValueError(f"Refusal or wrong type for {q.name}")
+        answer = Answer(q.name, q.kind, backend=backend, latency_ms=elapsed)
+        if q.kind == "predicate":
+            answer.probability = number(_field(row, "probability"))
+        elif q.kind == "choice":
+            choice = _field(row, "choice")
+            if choice not in q.options:
+                raise ValueError("Unknown choice")
+            answer.choice = choice
+        else:
+            answer.score = number(_field(row, "score"), (q.levels or 5) - 1)
+        probs = row.get("probabilities")
+        if probs is not None:
+            if isinstance(probs, list):
+                try:
+                    probs = {str(p["value"]): p["probability"] for p in probs}
+                except (KeyError, TypeError):
+                    raise ValueError("Invalid probabilities") from None
+            if not isinstance(probs, dict):
+                raise ValueError("Invalid probabilities")
+            if q.kind == "choice" and set(probs) != set(q.options):
+                raise ValueError("Invalid choice probabilities")
+            answer.probabilities = {str(k): number(v) for k, v in probs.items()}
+        if row.get("confidence") is not None:
+            answer.confidence = number(row["confidence"])
+        result.append(answer)
+    return result
 
 
 def addressed_to_agent() -> Question:

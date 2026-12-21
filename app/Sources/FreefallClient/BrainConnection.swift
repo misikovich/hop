@@ -6,6 +6,9 @@ import FreefallCore
 public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
     public let url: URL
     public var onEvent: ((Envelope) -> Void)?
+    /// Optional fast path: delivers `(eventType, rawUTF8Data)` so handlers can
+    /// decode `data` straight into `DecodedEnvelope<T>` without an intermediate `JSONValue`.
+    public var onRawEvent: ((String, Data) -> Void)?
     public var onMedia: ((MediaFrame) -> Void)?
     public var onOpen: (() -> Void)?
     public var onClose: ((String) -> Void)?
@@ -42,9 +45,27 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
         }
     }
 
+    public func send<T: Encodable>(type: String, session: String?, ts: Double, payload: T) {
+        if let sentTap, let data = try? JSONValue.from(payload) {
+            sentTap(Envelope(type: type, session: session, ts: ts, data: data))
+        }
+        guard let text = try? Envelope.encode(type: type, session: session, ts: ts, payload: payload) else { return }
+        sentEvents += 1
+        task?.send(.string(text)) { [weak self] err in
+            if let err { self?.closed("send failed: \(err.localizedDescription)") }
+        }
+    }
+
     public func send(media: MediaFrame) {
         sentFrames += 1
         task?.send(.data(media.encoded())) { [weak self] err in
+            if let err { self?.closed("send failed: \(err.localizedDescription)") }
+        }
+    }
+
+    public func send(rawMedia data: Data) {
+        sentFrames += 1
+        task?.send(.data(data)) { [weak self] err in
             if let err { self?.closed("send failed: \(err.localizedDescription)") }
         }
     }
@@ -56,8 +77,15 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
             case .failure(let e):
                 self.closed(e.localizedDescription)
             case .success(let msg):
-                if case .string(let s) = msg, let env = try? Envelope.decode(s) {
-                    DispatchQueue.main.async { self.onEvent?(env) }
+                if case .string(let s) = msg {
+                    if let onRawEvent = self.onRawEvent {
+                        let raw = Data(s.utf8)
+                        if let header = try? JSONDecoder().decode(EnvelopeHeader.self, from: raw) {
+                            DispatchQueue.main.async { onRawEvent(header.type, raw) }
+                        }
+                    } else if let env = try? Envelope.decode(s) {
+                        DispatchQueue.main.async { self.onEvent?(env) }
+                    }
                 } else if case .data(let d) = msg, let m = try? MediaFrame.decode(d) {
                     DispatchQueue.main.async { self.onMedia?(m) }
                 }

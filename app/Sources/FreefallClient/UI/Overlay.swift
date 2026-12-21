@@ -396,14 +396,8 @@ struct PillContent: View {
     }
 }
 
-/// The pill and the card under it outside the overlay window (`--shot hop-card`).
-public struct PillPreview: View {
-    @ObservedObject var model: BuddyModel
-    public init(model: BuddyModel) { self.model = model }
-    public var body: some View { PillContent(model: model, time: 0) }
-}
-
-/// Owns the overlay windows and steps the model at 60 Hz.
+/// The pill and the card under it outside the overlay window.
+/// Owns the overlay windows and steps the model at 60 Hz (idles cleanly when quiescent).
 public final class OverlayController {
     public let model: BuddyModel
     /// The drawing layer: shapes, ink and the answer card (DrawOverlay.swift).
@@ -491,9 +485,26 @@ public final class OverlayController {
         }
     }
 
+    var lastTakers: [CGRect] = []
+    var lastIdleCheck: Double = 0
+
     func step() {
+        let now = BuddyModel.now
+        let hasDrawings = !drawing.store.items.isEmpty
+        if model.isQuiescent && !hasDrawings && !model.followPointer {
+            // Quiescent fast path: avoid 60 Hz CGEvent/SwiftUI/NSLock churn while idle.
+            if now - lastIdleCheck < 0.25 { return }
+            lastIdleCheck = now
+            if !lastTakers.isEmpty {
+                lastTakers = []
+                OwnWindows.setTakingClicks([])
+                for p in panels where !p.ignoresMouseEvents { p.ignoresMouseEvents = true }
+            }
+            if drawing.hasVisiblePanels { drawing.step(pointer: .zero, now: now) }
+            return
+        }
         let pointer = Displays.pointer
-        model.advance(pointer: pointer)
+        model.advance(pointer: pointer, now: now)
         let anchor = model.cameraAnchor ?? (model.pose.cloud != nil ? model.pose.companionCenter : nil)
         let pillBottom: CGFloat? = {
             guard let pill = model.pillRect, let a = anchor,
@@ -501,13 +512,14 @@ public final class OverlayController {
             return pill.maxY
         }()
         drawing.store.updateCompanion(anchor: anchor, pillBottomY: pillBottom)
-        drawing.step(pointer: pointer, now: model.pose.time)
-        // Clicks pass through except over a pill, and over the cloud while it
-        // offers a fix (a missing permission opens System Settings).
+        if hasDrawings || drawing.hasVisiblePanels {
+            drawing.step(pointer: pointer, now: model.pose.time)
+        }
         let takers = [model.pillRect?.insetBy(dx: -2, dy: -2), model.fixRect].compactMap { $0 }
-        // These take clicks once the pointer reaches them, so drive mode
-        // treats them as windows on top even while the panel lets clicks through.
-        OwnWindows.setTakingClicks(takers)
+        if takers != lastTakers {
+            lastTakers = takers
+            OwnWindows.setTakingClicks(takers)
+        }
         let overPill = takers.contains { $0.contains(pointer) }
         for p in panels where p.ignoresMouseEvents == overPill {
             p.ignoresMouseEvents = !overPill

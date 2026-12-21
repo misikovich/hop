@@ -20,13 +20,12 @@ import json
 import pytest
 
 from freefall.commands import parse_line
-from freefall.decide.fake import FakeDecider
+from decide_stub import FakeDecider
 from freefall.decide.local import risky
 from freefall.elements import parse_table
 from freefall.providers.fake import FakeProvider
 from freefall.safety.gate import SafetyGate
 
-from brain_host import as_brain_host
 from test_elements import client, payload
 from test_server import send
 
@@ -79,7 +78,6 @@ async def replay(
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
     ran, asked = [], []
     state = dict(held=[], frontmost_app="FixtureApp", pointer=dict(x=1, y=1))
-    as_brain_host(monkeypatch, platform)
     async with client(decider="fake", platform=platform) as (ws, s):
         if elements:
             await send(ws, "ax.elements", **payload(*elements))
@@ -157,9 +155,6 @@ def test_hold_return_on_the_focused_send_button_asks(monkeypatch):
         ("macos", 'hold cmd\npress return\nrelease cmd\ndone "sent"\n'),
         ("macos", 'hold cmd\nhold return\nrelease all\ndone "sent"\n'),
         ("macos", 'hold cmd\nhold shift\npress d\nrelease all\ndone "sent"\n'),
-        ("windows", 'hold ctrl\npress return\nrelease ctrl\ndone "sent"\n'),
-        ("windows", 'hold ctrl\nhold return\nrelease all\ndone "sent"\n'),
-        ("windows", 'hold alt\npress s\nrelease all\ndone "sent"\n'),
     ],
 )
 def test_held_modifiers_count_for_the_send_shortcuts(monkeypatch, platform, script):

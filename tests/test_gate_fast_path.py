@@ -17,12 +17,11 @@ import json
 import pytest
 
 from freefall.commands import parse_line
-from freefall.decide.fake import FakeDecider
+from decide_stub import FakeDecider
 from freefall.elements import parse_table
 from freefall.providers.fake import FakeProvider
 from freefall.safety.gate import SafetyGate, fast_name_ok, generic_label, plain_line
 
-from brain_host import as_brain_host
 from test_elements import FIELD, SEARCH, SEND, client, payload
 from test_server import send
 
@@ -395,13 +394,6 @@ def test_held_keys_turn_typing_into_chords_and_are_never_fast(monkeypatch):
     # hold cmd, type "d" with shift held is Mail's Send: the chord rule asks.
     v, _ = asyncio.run(assess('type #1 "d"', FIELD, held={"cmd", "shift"}))
     assert v.action == "confirm" and not v.fast
-    # On Windows, alt held and "s" typed is Send in many mail apps: it asks too.
-    as_brain_host(monkeypatch, "windows")
-    d = FakeDecider({"risk": 0})
-    win = SafetyGate(d, platform="windows")
-    v, _ = asyncio.run(assess('type #1 "s"', FIELD, gate=win, decider=d, held={"option"}))
-    assert v.action == "confirm" and not v.fast
-    as_brain_host(monkeypatch, "macos")
     v, d = asyncio.run(assess('type #1 "x"', FIELD, held={"shift"}))  # no chord, but still no fast path
     assert not v.fast and risk_calls(d) == 1
     v, d = asyncio.run(assess("press #1", FIELD, held={"mouse"}))
@@ -508,7 +500,6 @@ async def run_task(monkeypatch, script, platform="macos", reply=None, sent=None,
     planner = FakeProvider(script=[script, 'done "stopped"\n'])
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
     ran = []
-    as_brain_host(monkeypatch, platform)
     async with client(decider="fake", platform=platform) as (ws, s):
         await send(ws, "ax.elements", **payload(FIELD, SEARCH, SEND))
         await asyncio.sleep(0.05)

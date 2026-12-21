@@ -4,8 +4,8 @@ import FreefallCore
 
 // freefall-client: headless Freefall client. Same stack as the app, no menu-bar UI.
 //
-//   freefall-client connect [--brain URL] [--mode background|dry-run|drive|guide] [--target-app NAME] [--capture screen|app]
-//               [--confirmations on|off] [--fps 4] [--text "task"] [--overlay] [--drive-consent] [--once SECONDS]
+//   freefall-client connect [--brain URL] [--mode background|dry-run] [--target-app NAME] [--capture screen|app]
+//               [--confirmations on|off] [--fps 4] [--text "task"] [--overlay] [--once SECONDS]
 //               [--tts system|openai|off]
 //               [--live [--live-provider gemini-live:gemini-4-live] [--speak]]
 //   freefall-client act [--mode ...] [--target-app NAME] LINE...      run lines locally (no brain)
@@ -13,9 +13,6 @@ import FreefallCore
 //   freefall-client locate --app NAME --id IDENT [--in-app-frame] [--rect]   element center (or x y w h) in frame pixels
 //   freefall-client read --app NAME --id IDENT                        element value or title
 //   freefall-client elements --app NAME [--mode ...] [LINE...]        the element table; run `press #N` lines on it
-//   freefall-client overlay-demo [--seconds N] [--state all|...]      show the overlay states
-//   freefall-client readme-scene [--scene work|ask] [--theme dark]    the README's scenes (real overlay, made-up app)
-//   freefall-client draw-shots --fixture PNG [--fixture-dark PNG] --out DIR   render every drawing offscreen
 //   freefall-client doctor                                            permissions and displays
 //   freefall-client update check|install|brain|rollback --app APP [--profile DIR] [--python PY]   built-in updates, no UI
 
@@ -26,7 +23,7 @@ struct Args {
 
     init(_ argv: [String]) {
         var i = 0
-        let flagNames: Set<String> = ["overlay", "drive-consent", "json", "no-capture", "help", "no-ax", "sheet", "in-app-frame", "full-display", "live", "speak", "rect"]
+        let flagNames: Set<String> = ["overlay", "json", "no-capture", "help", "no-ax", "sheet", "in-app-frame", "full-display", "live", "speak", "rect"]
         while i < argv.count {
             let a = argv[i]
             if a.hasPrefix("--") {
@@ -50,7 +47,7 @@ struct Args {
 
     func mode(default d: InputMode = .dryRun) -> InputMode {
         guard let m = options["mode"] else { return d }
-        guard let mode = InputMode(rawValue: m) else { fail("unknown mode '\(m)' (dry-run|background|drive|guide)") }
+        guard let mode = InputMode(rawValue: m) else { fail("unknown mode '\(m)' (dry-run|background)") }
         return mode
     }
 
@@ -65,9 +62,6 @@ usage: freefall-client <command> [options]
   locate        print an element's center in frame pixels
   read          print an element's value
   elements      print the element table the client sends; act on it by id
-  overlay-demo  show the overlay states (companion, bubble, pill, ink)
-  readme-scene  play a README scene: Hop working in a made-up mail app
-  draw-shots    render every drawing over FixtureApp offscreen (PNG files)
   doctor       check permissions and displays
   update       check, download, install or roll back an update
 """
@@ -100,7 +94,6 @@ case "read":
 case "act":
     if args.positional.isEmpty { fail("act needs at least one command line") }
     let mode = args.mode()
-    if mode == .drive { fail("act refuses drive mode; use the app with explicit consent") }
     Probe.act(lines: args.positional, mode: mode, app: args.app, preferAX: !args.flags.contains("no-ax"))
 case "hit":
     // freefall-client hit --app NAME X Y (frame pixels): what AX sees at a point.
@@ -119,18 +112,11 @@ case "elements":
     // freefall-client elements --app NAME [--mode dry-run|background] ['press #2' ...]
     guard let app = args.app else { fail("elements needs --app") }
     let mode = args.mode()
-    if mode == .drive { fail("elements refuses drive mode") }
     Probe.elements(app: app, lines: args.positional, mode: mode)
 case "doctor":
     Doctor.run()
 case "connect":
     Connect.run(args)
-case "overlay-demo":
-    OverlayDemo.run(args)
-case "readme-scene":
-    ReadmeScene.run(args)
-case "draw-shots":
-    DrawShotsCommand.run(args)
 case "update":
     UpdateCommand.run(args)
 case "-h", "--help", "help":

@@ -34,7 +34,6 @@ import unicodedata
 from dataclasses import dataclass
 
 from .act.keys import parse_combo
-from .platforms import resolve_platform
 from .commands import MAX_TYPE_CHARS, quote
 from .commands import MAX_OPEN_CHARS as MAX_LINK_CHARS
 from .open_links import instant_link, link_error
@@ -114,7 +113,6 @@ BROWSER_ONLY = frozenset({"find", "back", "forward", "reload", "new_tab", "close
 _BROWSER_NAMES = frozenset(
     {
         "chrome",
-        "msedge",
         "edge",
         "arc",
         "orion",
@@ -134,9 +132,6 @@ _BROWSER_NAMES = frozenset(
         "yandex",
         "whale",
         "naver whale",
-        "epiphany",
-        "gnome web",
-        "konqueror",
     }
 )
 # Families with channels and editions: "Google Chrome Canary", "Firefox
@@ -151,21 +146,19 @@ def is_browser(app: str | None) -> bool:
     """True when `app` (a reported or target app name) is a known web browser."""
     if not isinstance(app, str):
         return False
-    name = re.sub(r"\.exe$", "", app.strip().lower()).strip()
+    name = app.strip().lower()
     return name in _BROWSER_NAMES or bool(_BROWSER_FAMILY.match(name))
 
 
-def _shortcut_keys(name: str, platform: str | None) -> tuple[str, ...]:
-    mac = resolve_platform(platform) == "macos"
-    mod = "cmd" if mac else "control"
+def _shortcut_keys(name: str, platform: str | None = None) -> tuple[str, ...]:
     if name == "back":
-        return ("cmd", "[") if mac else ("alt", "left")
+        return ("cmd", "[")
     if name == "forward":
-        return ("cmd", "]") if mac else ("alt", "right")
+        return ("cmd", "]")
     if name == "reopen_tab":
-        return (mod, "shift", "t")
+        return ("cmd", "shift", "t")
     if name == "redo":
-        return (mod, "shift", "z")
+        return ("cmd", "shift", "z")
     key = {
         "find": "f",
         "reload": "r",
@@ -177,19 +170,15 @@ def _shortcut_keys(name: str, platform: str | None) -> tuple[str, ...]:
         "paste": "v",
         "select_all": "a",
     }[name]
-    return (mod, key)
+    return ("cmd", key)
 
 
-def shortcut_intent(name: str, platform: str | None) -> Intent:
-    """The press intent for a shortcut name (back, forward, reload, find,
-    new_tab, undo). Used by the grammar and the semantic router."""
-    return Intent("press", keys=_shortcut_keys(name, platform))
+def shortcut_intent(name: str, platform: str | None = None) -> Intent:
+    return Intent("press", keys=_shortcut_keys(name))
 
 
-def zoom_intent(direction: str, platform: str | None) -> Intent:
-    """The press intent for zoom in/out (cmd on macOS, ctrl elsewhere)."""
-    shortcut = "cmd" if resolve_platform(platform) == "macos" else "control"
-    return Intent("press", keys=(shortcut, "=") if direction == "in" else (shortcut, "-"))
+def zoom_intent(direction: str, platform: str | None = None) -> Intent:
+    return Intent("press", keys=("cmd", "=") if direction == "in" else ("cmd", "-"))
 
 
 _REPEAT = re.compile(

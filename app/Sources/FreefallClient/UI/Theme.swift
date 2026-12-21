@@ -16,7 +16,6 @@ public enum Theme {
         public static let canopy = dynamic(0xFF6233, 0xFF7246)
         public static let canopyHi = dynamic(0xFF8F61, 0xFF9C73)
         public static let canopyDeep = dynamic(0xE34A1C, 0xF0582B)
-        public static let canopySoft = dynamic(0xFF6233, 0xFF7246, la: 0.12, da: 0.16)
         public static let sky = dynamic(0x5E9BFF, 0x7EAFFF)
         public static let cloudAccent = dynamic(0x5266B0, 0xB1C4FF)
         public static let hold = dynamic(0xF2A600, 0xFFBB2E)
@@ -31,7 +30,6 @@ public enum Theme {
         public static let surface = dynamic(0xFFFFFF, 0x1D1F26)
         public static let surfaceSunken = dynamic(0xF2F3F5, 0x15171C)
         public static let materialTint = dynamic(0xFFFFFF, 0x1E2028, la: 0.72, da: 0.78)
-        public static let stratos = Color(nsColor: NSColor(hex: 0x0E1222))
     }
 
     public enum Gradient {
@@ -46,10 +44,6 @@ public enum Theme {
         public static func body(for s: BuddyState) -> LinearGradient {
             LinearGradient(colors: colors(for: s), startPoint: .topLeading, endPoint: .bottomTrailing)
         }
-        /// Altitude: high (cool) to horizon (warm), for onboarding art.
-        public static let altitude = LinearGradient(
-            colors: [Color(nsColor: NSColor(hex: 0x8DB3EC)), Color(nsColor: NSColor(hex: 0xC9D3EA)), Color(nsColor: NSColor(hex: 0xF6C9A8)), Color(nsColor: NSColor(hex: 0xF4A27C))],
-            startPoint: .top, endPoint: .bottom)
     }
 
     public enum Typography {
@@ -68,12 +62,6 @@ public enum Theme {
     public enum Radius {
         public static let bubble: CGFloat = 14, popover: CGFloat = 14, window: CGFloat = 12, card: CGFloat = 10
         public static let field: CGFloat = 8, button: CGFloat = 8, segment: CGFloat = 7, keycap: CGFloat = 8
-    }
-
-    public enum Space {
-        public static let s4: CGFloat = 4, s6: CGFloat = 6, s8: CGFloat = 8, s12: CGFloat = 12
-        public static let s16: CGFloat = 16, s20: CGFloat = 20, s24: CGFloat = 24, s32: CGFloat = 32
-        public static let popoverPadding: CGFloat = 14
     }
 
     public enum Motion {
@@ -104,19 +92,15 @@ public enum Theme {
         }
         public static var snappy: Animation { spring(0.28, 0.82) }
         public static var buddy: Animation { spring(0.42, 0.72) }
-        public static var soft: Animation { spring(0.55, 0.90) }
-        public static var pop: Animation { spring(0.32, 0.60) }
     }
 
     public enum Duration {
-        public static let micro = 0.12, fast = 0.18, base = 0.24, slow = 0.40
+        public static let micro = 0.12, slow = 0.40
     }
 
     public enum Buddy {
-        public static let size: CGFloat = 28
         public static let diameter: CGFloat = 20
         public static let restOffset = CGSize(width: 24, height: 20)
-        public static let breathPeriod: Double = 3.6
         public static func flightDuration(_ d: CGFloat) -> Double { min(max(Double(d) / 900, 0.55), 1.2) / speed.factor }
 
         /// How fast the companion glides to a target (Settings > Drawings).
@@ -129,7 +113,6 @@ public enum Theme {
         public static let trailSamples = 12
         public static let trailDuration: Double = 0.065
         public static let trailLength: CGFloat = 76
-        public static let pillGap: CGFloat = 22
     }
 
     public enum Accessibility {
@@ -178,7 +161,7 @@ public enum BuddyState: String, CaseIterable, Sendable {
 }
 
 extension NSColor {
-    convenience init(hex: UInt32, alpha: CGFloat = 1) {
+    public convenience init(hex: UInt32, alpha: CGFloat = 1) {
         self.init(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
                   blue: CGFloat(hex & 0xFF) / 255, alpha: alpha)
     }

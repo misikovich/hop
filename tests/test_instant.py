@@ -19,7 +19,6 @@ from freefall.config import Config
 from freefall.safety.gate import SafetyGate
 from freefall.server import Hub
 from freefall.server.session import HEADER
-from brain_host import as_brain_host
 from ws_test_server import APP_OWNER_TOKEN, owner_fields, socket_dir, ws_connection
 
 
@@ -206,7 +205,6 @@ def test_plan_lines_parse_and_pass_through_the_gate():
 @pytest.mark.parametrize("platform", ["macos", "windows"])
 def test_open_is_a_gated_command(monkeypatch, platform):
     # The client's own platform, with its brain on the same machine.
-    as_brain_host(monkeypatch, platform)
     gate = SafetyGate(platform=platform)
     cmd = parse_line('open "Safari"')
     assert isinstance(cmd, Command) and cmd.verb == "open" and cmd.args["text"] == "Safari"
@@ -321,8 +319,7 @@ async def client(mode="dry-run", **cfg):
                 ws,
                 "session.create",
                 mode=mode,
-                modes=["dry-run", "background", "drive"],
-                drive_consent=True,
+                modes=["dry-run", "background"],
                 **owner_fields(),
                 displays=[dict(id=7, width_pt=64, height_pt=48, scale=2, origin=[100, 50])],
             )
@@ -430,7 +427,7 @@ def test_instant_runs_through_gate_and_mode(monkeypatch):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("mode", ["background", "drive"])
+@pytest.mark.parametrize("mode", ["background"])
 def test_scroll_down_is_done_only_when_the_screen_moves(monkeypatch, mode):
     """Public benchmark: "scroll down" was reported done while the page stayed
     still. The client accepting the scroll is not enough: the next frames must
@@ -487,10 +484,10 @@ def test_again_repeats_the_last_scroll_and_click_uses_the_pointer(monkeypatch):
     NoNetwork(monkeypatch)
 
     async def run():
-        async with client("drive") as (ws, s):
+        async with client("background") as (ws, s):
             await send(ws, "input.text.append", text="scroll down 2", pointer=dict(x=110, y=60))
             c = (await until(ws, "computer.commands"))["cmds"][0]
-            assert c["line"] == "scroll 20 20 0 240" and c["mode"] == "drive"
+            assert c["line"] == "scroll 20 20 0 240" and c["mode"] == "background"
             await ack(ws, c)
             await page_moved(ws, s, "gray")
             await asyncio.wait_for(s.job, 1)
@@ -591,7 +588,6 @@ def test_unmatched_text_still_goes_to_the_model(monkeypatch):
 def test_open_refusals_stay_instant_and_never_call_planner(
     monkeypatch, request_text, expected_line, refusal, expected_err
 ):
-    as_brain_host(monkeypatch, "macos")
     net = NoNetwork(monkeypatch)
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
 
@@ -623,7 +619,6 @@ def test_duplicate_tab_report_only_asks_for_clarification(text):
 
 
 def test_spoken_duplicate_report_cannot_post_browser_input(monkeypatch):
-    as_brain_host(monkeypatch, "macos")
 
     async def run():
         async with client("background", decider="local") as (ws, session):
@@ -668,7 +663,6 @@ def test_hop_wake_word_quoted_open_say_without_frame_and_new_shortcuts():
 
 def test_background_opened_app_enables_browser_instant_commands(monkeypatch):
     NoNetwork(monkeypatch)
-    as_brain_host(monkeypatch, "macos")
 
     async def run():
         async with client("background", decider="local") as (ws, session):
@@ -687,7 +681,6 @@ def test_routine_router_filters_to_eligible_routines(monkeypatch):
     from test_routine_router import ChoiceDecider, PLAN
     from freefall.server.routines import catalog
 
-    as_brain_host(monkeypatch, "macos")
     decider = ChoiceDecider("planner")
     monkeypatch.setattr("freefall.server.session.get_decider", lambda *_: decider)
 

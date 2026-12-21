@@ -18,7 +18,7 @@ import pytest
 from test_chatgpt_provider import STUB, _ignore_real_codex_install, jpeg_frame, send  # noqa: F401  (autouse fixture)
 
 from freefall.config import Config
-from freefall.providers import chatgpt
+import freefall.providers.chatgpt as chatgpt
 from freefall.server import Hub
 from freefall.server import session as session_mod
 

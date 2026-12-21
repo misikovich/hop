@@ -44,8 +44,7 @@ import Testing
 
     @MainActor @Test func stopPendingPlanningBeforeTheFirstCommand() {
         var cfg = SessionConfig()
-        cfg.mode = .drive
-        cfg.driveConsent = true
+        cfg.mode = .dryRun
         cfg.captureEnabled = false
         let session = ClientSession(config: cfg)
         session.handle(Envelope(type: EventType.labelUpdated, ts: 0, data: ["label": "Thinking"]))
@@ -84,14 +83,14 @@ import Testing
         #expect(s.acceptsTakeover)
     }
 
-    @MainActor @Test func typingDuringGuideBackgroundOrConfirmationDoesNotCancelTheTask() {
+    @MainActor @Test func typingDuringBackgroundOrConfirmationDoesNotCancelTheTask() {
         for mode in InputMode.allCases {
             var config = SessionConfig()
             config.mode = mode
             let s = ClientSession(config: config)
             #expect(!s.acceptsTakeover)
             s.handle(Envelope(type: EventType.labelUpdated, ts: 0, data: ["label": "Thinking"]))
-            #expect(s.acceptsTakeover == (mode == .dryRun || mode == .drive))
+            #expect(s.acceptsTakeover == (mode == .dryRun))
             s.handle(Envelope(type: EventType.labelUpdated, ts: 1, data: ["label": "Waiting for you"]))
             #expect(!s.acceptsTakeover)
             s.handle(Envelope(type: EventType.labelUpdated, ts: 2, data: ["label": "Listening"]))

@@ -3,16 +3,20 @@
 import asyncio
 import json
 import struct
-import threading
 from unittest.mock import patch
 
+from io import BytesIO
 import pytest
 from PIL import Image
 
-from freefall.capture import encode_jpeg
 from freefall.config import Config
-from freefall.privacy import FrameGuard
 from freefall.server.session import HEADER, Session
+
+
+def encode_jpeg(img: Image.Image) -> bytes:
+    buf = BytesIO()
+    img.save(buf, "JPEG")
+    return buf.getvalue()
 
 
 @pytest.fixture
@@ -35,10 +39,12 @@ def bundled_packet(seq, jpeg, ts=None, **meta):
 
 
 def test_heartbeat_reuses_only_the_jpeg(session):
+    from freefall.server import session as session_mod
+
     jpeg = encode_jpeg(Image.new("RGB", (160, 90), "blue"))
     with (
         patch.object(session.clock, "now", side_effect=[10.0, 11.0]),
-        patch.object(Image, "open", wraps=Image.open) as decode,
+        patch.object(session_mod, "jpeg_size", wraps=session_mod.jpeg_size) as decode,
     ):
         session.media(packet(1, jpeg))
         session.media(packet(2, jpeg))
@@ -57,31 +63,29 @@ def test_heartbeat_reuses_only_the_jpeg(session):
 
 
 def test_only_consecutive_exact_matches_reuse_validation(session):
+    from freefall.server import session as session_mod
+
     jpeg = encode_jpeg(Image.new("RGB", (32, 32)))
     # A different JPEG comment can leave both the length and pixels unchanged.
     a = jpeg[:2] + b"\xff\xfe\x00\x03a" + jpeg[2:]
     b = jpeg[:2] + b"\xff\xfe\x00\x03b" + jpeg[2:]
-    with patch.object(Image, "open", wraps=Image.open) as decode:
+    with patch.object(session_mod, "jpeg_size", wraps=session_mod.jpeg_size) as decode:
         for seq, data in enumerate((a, a, b, a), 1):
             session.media(packet(seq, data))
     assert decode.call_count == 3
     assert [f.changed for f in session.ring.latest(4)] == [True, False, True, True]
-    with pytest.raises(OSError):
-        session.media(packet(5, a[:-5]))
+    with pytest.raises(ValueError):
+        session.media(packet(5, a[:10]))
     assert session.ring.seq == 4
 
 
-def test_heartbeat_still_checks_header_and_current_privacy_mask(session):
+def test_heartbeat_still_checks_header(session):
     jpeg = encode_jpeg(Image.new("RGB", (80, 60), "white"))
     session.media(packet(1, jpeg))
     with pytest.raises(ValueError, match="sequence"):
         session.media(packet(1, jpeg))
     with pytest.raises(ValueError, match="timestamp"):
         session.media(HEADER.pack(1, float("nan"), 2) + jpeg)
-
-    session.frame_guard = FrameGuard([[0, 0, 10, 10]])
-    session.media(packet(2, jpeg))
-    assert session.frame_guard.tripped and session.frame_guard.blocked == 1
     assert session.ring.seq == 1
 
 
@@ -126,8 +130,10 @@ def test_a_malformed_bundled_frame_is_refused_before_the_ring(session, raw):
 
 
 def test_bundled_heartbeat_reuses_the_jpeg_but_takes_new_metadata(session):
+    from freefall.server import session as session_mod
+
     jpeg = encode_jpeg(Image.new("RGB", (160, 90), "blue"))
-    with patch.object(Image, "open", wraps=Image.open) as decode:
+    with patch.object(session_mod, "jpeg_size", wraps=session_mod.jpeg_size) as decode:
         session.media(bundled_packet(1, jpeg, display=1))
         session.media(bundled_packet(2, jpeg, display=3, changed_rect=[]))
     assert decode.call_count == 1
@@ -136,73 +142,45 @@ def test_bundled_heartbeat_reuses_the_jpeg_but_takes_new_metadata(session):
     assert latest.meta["display"] == 3 and latest.meta["changed_rect"] == [] and latest.meta["meta_received"] is True
 
 
-def test_receive_decodes_a_bundled_frame_on_a_worker_thread(session):
+def test_receive_parses_a_bundled_frame_header_inline(session):
+    from freefall.server import session as session_mod
+
     jpeg = encode_jpeg(Image.new("RGB", (40, 30), "red"))
-    threads = []
-    real = Image.open
-
-    def recording(*args, **kwargs):
-        threads.append(threading.get_ident())
-        return real(*args, **kwargs)
-
-    with patch.object(Image, "open", side_effect=recording):
+    with patch.object(session_mod, "jpeg_size", wraps=session_mod.jpeg_size) as decode:
         asyncio.run(session.receive(bundled_packet(1, jpeg, captured=0.2)))
-    assert threads and threads[0] != threading.get_ident()
+    assert decode.call_count == 1
     f = session.ring.newest()
     assert (f.seq, f.width, f.height) == (1, 40, 30)
     assert f.meta["captured"] == 0.2 and f.meta["meta_received"] is True
 
 
-def test_receive_decodes_a_fresh_frame_on_a_worker_thread(session):
+def test_receive_parses_a_fresh_frame_header_inline(session):
+    from freefall.server import session as session_mod
+
     jpeg = encode_jpeg(Image.new("RGB", (40, 30), "red"))
-    threads = []
-    real = Image.open
-
-    def recording(*args, **kwargs):
-        threads.append(threading.get_ident())
-        return real(*args, **kwargs)
-
-    with patch.object(Image, "open", side_effect=recording):
+    with patch.object(session_mod, "jpeg_size", wraps=session_mod.jpeg_size) as decode:
         asyncio.run(session.receive(packet(1, jpeg)))
-    assert threads and threads[0] != threading.get_ident()  # the loop runs on this thread
+    assert decode.call_count == 1
     f = session.ring.newest()
     assert (f.seq, f.width, f.height) == (1, 40, 30) and f.changed
 
 
-def test_receive_heartbeat_decodes_once_and_stays_on_the_loop(session):
+def test_receive_heartbeat_parses_once_and_stays_on_the_loop(session):
+    from freefall.server import session as session_mod
+
     jpeg = encode_jpeg(Image.new("RGB", (40, 30), "blue"))
-    threads = []
-    real = Image.open
-
-    def recording(*args, **kwargs):
-        threads.append(threading.get_ident())
-        return real(*args, **kwargs)
-
-    with patch.object(Image, "open", side_effect=recording):
+    with patch.object(session_mod, "jpeg_size", wraps=session_mod.jpeg_size) as decode:
         asyncio.run(session.receive(packet(1, jpeg)))
         asyncio.run(session.receive(packet(2, jpeg)))
-    assert len(threads) == 1
+    assert decode.call_count == 1
     assert [f.changed for f in session.ring.latest(2)] == [True, False]
     assert session.ring.seq == 2
 
 
 def test_receive_refuses_a_bad_frame_without_touching_the_ring(session):
     jpeg = encode_jpeg(Image.new("RGB", (40, 30), "green"))
-    with pytest.raises(OSError):
-        asyncio.run(session.receive(packet(1, jpeg[:-5])))
+    with pytest.raises(ValueError):
+        asyncio.run(session.receive(packet(1, b"not-a-jpeg")))
     with pytest.raises(ValueError, match="timestamp"):
         asyncio.run(session.receive(HEADER.pack(1, float("nan"), 2) + jpeg))
     assert session.ring.seq == 0 and session.ring.newest() is None
-
-
-def test_dropped_jpeg_is_not_reused(session):
-    jpeg = encode_jpeg(Image.new("RGB", (80, 60)))
-    # The guard has not learned this window size yet.
-    session.frame_guard = FrameGuard([])
-    session.media(packet(1, jpeg))
-    assert session.frame_guard.held == 1 and session.ring.newest() is None
-    session.frame_guard = None
-    with patch.object(Image, "open", wraps=Image.open) as decode:
-        session.media(packet(2, jpeg))
-    assert decode.call_count == 1
-    assert session.ring.newest().changed

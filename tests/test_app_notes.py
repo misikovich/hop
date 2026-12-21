@@ -37,7 +37,6 @@ def test_notes_are_saved_per_app_and_found_by_name(store):
     assert store.add("mail.app", "Never send without asking")[0] == "Mail"  # same app, stored name
     store.add("Slack", "Reply in the thread")
     assert store.for_app("MAIL") == ("Mail", [MAIL_NOTE, "Never send without asking"])
-    assert store.for_app("Mail.exe")[0] == "Mail"
     assert store.for_app("Slack") == ("Slack", ["Reply in the thread"])
     assert AppNotes(store.path).all() == {
         "Mail": [MAIL_NOTE, "Never send without asking"],
@@ -402,17 +401,6 @@ def test_cli_json_says_plainly_when_the_config_is_broken(tmp_path, capsys):
     assert got["error"].startswith("The brain's config file has an error")
 
 
-def test_cli_hints_when_macos_shows_the_app_under_another_name(cli, monkeypatch):
-    import freefall.cli as cli_module
-
-    monkeypatch.setattr(cli_module, "_running_apps", lambda: [("Mail.app", "Courrier"), ("Safari.app", "Safari")])
-    code, out, err = cli("add", "Mail", MAIL_NOTE)
-    assert code == 0 and out == "Mail: 1 of 5 notes\n"
-    assert 'macOS shows this app as "Courrier"' in err and 'freefall notes add "Courrier"' in err
-    assert cli("add", "Safari", "Use private windows")[2] == ""  # shown as typed: no hint
-    assert cli("add", "Courrier", MAIL_NOTE)[2] == ""
-
-
 def test_shown_name_hint_matches_the_bundle_name_only():
     from freefall.app_notes import shown_name_hint
 
@@ -421,89 +409,6 @@ def test_shown_name_hint_matches_the_bundle_name_only():
     assert shown_name_hint("Courrier", running) is None
     assert shown_name_hint("Notes", running) is None
     assert shown_name_hint("Mailspring", running) is None
-
-
-class FakeMsvcrt:
-    """msvcrt.locking as Windows behaves: a byte lock held per file handle,
-    so two handles in one process exclude each other like two processes."""
-
-    LK_UNLCK, LK_LOCK, LK_NBLCK = 0, 1, 2
-
-    def __init__(self):
-        import threading
-
-        self.guard = threading.Lock()
-        self.owner = None
-        self.calls = []
-
-    def locking(self, fd, mode, nbytes):
-        self.calls.append(mode)
-        assert nbytes == 1
-        with self.guard:
-            if mode == self.LK_UNLCK:
-                assert self.owner == fd, "unlocked by a handle that does not hold the lock"
-                self.owner = None
-                return
-            if self.owner is not None:
-                raise OSError(36, "Resource deadlock avoided")
-            self.owner = fd
-
-
-def test_parallel_writers_on_windows_wait_for_the_lock(tmp_path, monkeypatch):
-    import freefall.app_notes as module
-    from concurrent.futures import ThreadPoolExecutor
-
-    fake = FakeMsvcrt()
-    monkeypatch.setattr(module, "fcntl", None)
-    monkeypatch.setattr(module, "msvcrt", fake)
-    path = tmp_path / "data"
-    apps = [f"App{i}" for i in range(MAX_APPS)]
-
-    def write(i):
-        AppNotes.in_data_dir(path).add(apps[i % MAX_APPS], f"note {i}")
-
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        list(pool.map(write, range(MAX_APPS * 3)))
-    notes = json.loads((path / "app-notes.json").read_text(encoding="utf-8"))["apps"]
-    assert sum(len(lines) for lines in notes.values()) == MAX_APPS * 3  # no change lost
-    assert fake.owner is None and fake.calls.count(fake.LK_UNLCK) == MAX_APPS * 3
-    assert not list(path.glob("*.tmp"))
-
-
-def test_a_windows_lock_held_too_long_is_a_plain_error(tmp_path, monkeypatch):
-    import freefall.app_notes as module
-
-    fake = FakeMsvcrt()
-    fake.owner = -1  # another program holds it and never lets go
-    monkeypatch.setattr(module, "fcntl", None)
-    monkeypatch.setattr(module, "msvcrt", fake)
-    monkeypatch.setattr(module, "LOCK_WAIT_S", 0.05)
-    with pytest.raises(AppNotesError, match="kept the per-app notes locked"):
-        AppNotes.in_data_dir(tmp_path).add("Mail", "Sign with Sam")
-
-
-def _sharing_error(code):
-    exc = PermissionError(13, "The process cannot access the file")
-    exc.winerror = code
-    return exc
-
-
-@pytest.mark.parametrize("code", [5, 32])
-def test_a_notes_file_another_program_has_open_is_replaced_after_a_retry(tmp_path, monkeypatch, code):
-    import freefall.app_notes as module
-
-    real, failures = module.os.replace, [_sharing_error(code), _sharing_error(code)]
-
-    def busy_then_free(src, dst):
-        if failures:
-            raise failures.pop()
-        return real(src, dst)
-
-    monkeypatch.setattr(module.os, "replace", busy_then_free)
-    monkeypatch.setattr(module, "SHARING_RETRY_S", (0.0, 0.0, 0.0))
-    notes = AppNotes.in_data_dir(tmp_path)
-    notes.add("Mail", "Sign with Sam")
-    assert failures == [] and notes.all() == {"Mail": ["Sign with Sam"]}
 
 
 def test_other_permission_errors_are_not_retried(tmp_path, monkeypatch):

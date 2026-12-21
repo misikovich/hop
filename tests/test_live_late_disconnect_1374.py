@@ -15,7 +15,7 @@ import pytest
 from test_live import local_session
 
 from freefall.live.base import LiveEvent
-from freefall.live.fake import FakeLiveBackend
+from live_stub import FakeLiveBackend
 from freefall.server.session import LiveStartError
 
 

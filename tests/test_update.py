@@ -67,7 +67,6 @@ def test_newer_release_found(gh, feed_dir, key):
         "size": len(DMG),
         "sha256": hashlib.sha256(DMG).hexdigest(),
         "team_id": "ABCDE12345",
-        "publisher": None,
     }
     assert out["notes_url"].endswith("/releases/tag/v0.3.0")
 
@@ -367,7 +366,7 @@ def test_download_reports_a_unicode_path_once(monkeypatch, encoding, as_json):
     stdout = io.TextIOWrapper(stream, encoding=encoding, write_through=True)
     monkeypatch.setattr(sys, "stdout", stdout)
 
-    args = ["update", "download", "--to", folder, "--platform", "windows-x64"]
+    args = ["update", "download", "--to", folder, "--platform", "macos-arm64"]
     assert main(args + (["--json"] if as_json else [])) == 0
     download.assert_called_once()
     output = stream.getvalue().decode(encoding)

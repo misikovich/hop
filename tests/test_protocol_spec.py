@@ -249,18 +249,7 @@ def confirmed_combo(session) -> str:
     raise AssertionError(f"the gate confirms none of {DELETING_COMBOS} on {gate.platform}")
 
 
-@pytest.mark.parametrize("brain_os", ["darwin", "win32"])
-def test_every_frame_of_a_fake_dry_run_session_validates(brain_os, monkeypatch):
-    # Both key-name rules run on every host: the Windows one as a brain on
-    # Windows sees it (key names and the gate follow the brain's OS when the
-    # client names no platform).
-    from types import SimpleNamespace
-
-    from freefall import platforms
-    from freefall.act import keys
-
-    for module in (keys, platforms):
-        monkeypatch.setattr(module, "sys", SimpleNamespace(platform=brain_os))
+def test_every_frame_of_a_fake_dry_run_session_validates():
     used = []
 
     async def run():
@@ -277,11 +266,9 @@ def test_every_frame_of_a_fake_dry_run_session_validates(brain_os, monkeypatch):
         await client_says(s, "client.state", sent, held=[], frontmost_app=None, pointer={"x": 10, "y": 10})
         await client_says(s, "input.text.append", sent, text="show me a dry run")
         await drive(s, ws, sent, lambda ev: ev["type"] == "task.updated" and ev["data"]["state"] in ("done", "stopped"))
-        # A gated action in background mode for a target-bound client: confirm.request, then denial.
-        # (Deleting asks; holding keys no longer does.)
         s.mode, s.modes, s.target_app = "background", {"dry-run", "background"}, "FixtureApp"
         used.append(confirmed_combo(s))
-        work = asyncio.create_task(s.call("act", lines=[used[-1]]))
+        work = asyncio.create_task(s.live_act([used[-1]]))
         await drive(s, ws, sent, lambda ev: ev["type"] == "confirm.request")
         await asyncio.wait_for(work, 15)
         await client_says(
@@ -312,7 +299,7 @@ def test_every_frame_of_a_fake_dry_run_session_validates(brain_os, monkeypatch):
     } <= kinds
     bad = [(f["type"], errors(f)) for f in frames if errors(f)]
     assert not bad, bad
-    assert used == [{"darwin": "press cmd+delete", "win32": "press shift+del"}[brain_os]], used
+    assert used == ["press cmd+delete"], used
 
 
 # ------------------------------------------------------------------ Swift client (static)

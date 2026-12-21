@@ -10,7 +10,6 @@ from pathlib import Path
 
 import pytest
 
-from freefall import cli
 from freefall.safety import acting
 from freefall.safety.acting import AgentActing
 
@@ -93,30 +92,19 @@ def test_a_live_run_holds_the_lock_while_it_acts():
         pass  # let go once the run ended
 
 
-@pytest.mark.parametrize("cfg", [{"dry_run": True}, {"dry_run": False, "guide": True}])
-def test_dry_run_and_guide_do_not_take_it(cfg):
-    brain, _, _, _ = make('done "x"\n', app_response_timeout_s=0.01, **cfg)
+def test_dry_run_does_not_take_it():
+    brain, _, _, _ = make('done "x"\n', app_response_timeout_s=0.01, dry_run=True)
     with acting.acting():
         asyncio.run(brain.run("look"))
 
 
-def test_an_unwritable_home_refuses_with_a_plain_message(tmp_path, monkeypatch, capsys):
+def test_an_unwritable_home_refuses_with_a_plain_message(tmp_path, monkeypatch):
     blocked = tmp_path / "not-a-folder"
     blocked.write_text("a file where the lock folder would go")
     monkeypatch.setattr(acting, "lock_path", lambda: blocked / acting.FILE_NAME)
     with pytest.raises(acting.LockUnavailable, match="cannot create its acting lock"):
         with acting.acting():
             pass
-
-    async def refused(args, cfg):
-        with acting.acting():
-            pass
-
-    monkeypatch.setattr(cli, "_run_async", refused)
-    args = cli.build_parser().parse_args(["run", "--text", "x", "--provider", "fake:s"])
-    assert cli.cmd_run(args) == 2
-    err = capsys.readouterr().err
-    assert "home folder is writable" in err and "Traceback" not in err
 
 
 def test_insert_says_another_agent_is_acting():
@@ -151,13 +139,3 @@ def test_a_routine_replay_takes_it_before_it_dispatches():
         with pytest.raises(AgentActing):
             asyncio.run(routines.replay(brain, SimpleNamespace(request="x", steps=[])))
     assert dispatched == []
-
-
-def test_the_cli_says_why_it_refused(monkeypatch, capsys):
-    async def refused(args, cfg):
-        raise AgentActing()
-
-    monkeypatch.setattr(cli, "_run_async", refused)
-    args = cli.build_parser().parse_args(["run", "--text", "x", "--provider", "fake:s"])
-    assert cli.cmd_run(args) == 2
-    assert "Another Hop agent is acting" in capsys.readouterr().err

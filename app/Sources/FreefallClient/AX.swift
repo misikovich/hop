@@ -214,11 +214,17 @@ public struct AXNode: CustomStringConvertible {
     public var isSecure: Bool { AXSearch.isSecure(role: role, subrole: subrole) }
 
     public var summary: [String: String] {
-        var d = ["role": role]
-        if !title.isEmpty { d["title"] = title }
-        if !identifier.isEmpty { d["id"] = identifier }
-        if !label.isEmpty { d["label"] = label }
-        if !isSecure, let v = value, !v.isEmpty { d["value"] = String(v.prefix(200)) }
+        let map = attrs([kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXIdentifierAttribute, kAXDescriptionAttribute])
+        let r = Self.stringValue(map[kAXRoleAttribute]) ?? ""
+        let sr = Self.stringValue(map[kAXSubroleAttribute]) ?? ""
+        let t = Self.stringValue(map[kAXTitleAttribute]) ?? ""
+        let id = Self.stringValue(map[kAXIdentifierAttribute]) ?? ""
+        let desc = Self.stringValue(map[kAXDescriptionAttribute]) ?? ""
+        var d = ["role": r]
+        if !t.isEmpty { d["title"] = t }
+        if !id.isEmpty { d["id"] = id }
+        if !desc.isEmpty { d["label"] = desc }
+        if !AXSearch.isSecure(role: r, subrole: sr), let v = value, !v.isEmpty { d["value"] = String(v.prefix(200)) }
         return d
     }
 

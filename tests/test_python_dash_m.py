@@ -25,10 +25,7 @@ def test_python_dash_m_prints_usage(tmp_path):
 
 
 def test_python_dash_m_passes_the_exit_code_through(tmp_path):
-    # replay on a folder with no runs returns 1 from main() (no SystemExit),
-    # so this fails if __main__ drops main()'s return value.
-    runs = tmp_path / "runs"
-    runs.mkdir()
-    result = run_module(tmp_path, "replay", str(runs))
-    assert result.returncode == 1, result.stderr
-    assert "no runs in" in result.stdout
+    missing = tmp_path / "missing.toml"
+    result = run_module(tmp_path, "doctor", "--config", str(missing))
+    assert result.returncode == 2, result.stderr
+    assert "missing.toml" in result.stderr

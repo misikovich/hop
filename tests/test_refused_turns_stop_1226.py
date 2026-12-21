@@ -16,23 +16,21 @@ No TCP, model or OS input: real WebSocket frames against a fake planner.
 import asyncio
 import json
 
-from brain_host import as_brain_host
 from test_background_recovery import planner
 from test_server import ack, client, send, until
 
 from freefall.brain.loop import REFUSED_TURNS_LIMIT
 
-OPEN_NOTEPAD = ["press win+r", 'type "notepad"', "press enter", 'type "hello"']
+OPEN_NOTEPAD = ["press cmd+space", 'type "safari"', "press return", 'type "hello"']
 
 
 def test_a_planner_that_only_writes_refused_lines_stops_early(monkeypatch):
-    as_brain_host(monkeypatch, "windows")
     seen = []
     planner(monkeypatch, [OPEN_NOTEPAD] * 12, seen)
     sent = []
 
     async def run():
-        async with client("background", platform="windows", target_app="Notepad", capture="app") as (ws, s):
+        async with client("background", platform="macos", target_app="FixtureApp", capture="app") as (ws, s):
             s.cfg.provider = "openrouter:test/planner"
             s.cfg.max_turns = 12
             await send(ws, "input.text.append", text="open Notepad and type hello")
@@ -55,13 +53,12 @@ def test_a_planner_that_only_writes_refused_lines_stops_early(monkeypatch):
 
 
 def test_a_turn_that_runs_a_line_resets_the_count(monkeypatch):
-    as_brain_host(monkeypatch, "windows")
     seen = []
-    refused = ["press win+r"]
+    refused = ["press cmd+space"]
     planner(monkeypatch, [refused, refused, ["click 10 10"]] + [refused] * 9, seen)
 
     async def run():
-        async with client("background", platform="windows", target_app="Notepad", capture="app") as (ws, s):
+        async with client("background", platform="macos", target_app="FixtureApp", capture="app") as (ws, s):
             s.cfg.provider = "openrouter:test/planner"
             s.cfg.max_turns = 12
             await send(ws, "input.text.append", text="write a note in Notepad")

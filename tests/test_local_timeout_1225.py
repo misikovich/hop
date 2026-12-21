@@ -14,7 +14,6 @@ import asyncio
 
 import httpx
 import pytest
-from brain_host import as_brain_host
 from test_background_recovery import planner
 from test_server import client, send, until
 
@@ -50,17 +49,15 @@ def test_the_pooled_client_uses_it():
     assert asyncio.run(run()) == (LOCAL_TIMEOUT.read, DEFAULT_TIMEOUT.read)
 
 
-def test_the_hint_names_the_flag_for_a_local_model_on_linux():
+def test_the_hint_is_for_a_local_model_on_macos():
     local = Config(provider="ollama:qwen2.5vl:3b")
-    assert "--max-width 1280" in slow_local_hint(local, "linux")
-    assert "--max-width" not in slow_local_hint(local, "windows")
     assert slow_local_hint(local, "macos")
-    assert slow_local_hint(Config(provider="openrouter:google/gemini-3.1-flash-lite"), "linux") == ""
-    assert slow_local_hint(Config(provider="not a spec"), "linux") == ""
+    assert slow_local_hint(Config(provider="openrouter:google/gemini-3.1-flash-lite"), "macos") == ""
+    assert slow_local_hint(Config(provider="not a spec"), "macos") == ""
 
 
 def test_the_hint_is_never_cut():
-    hint = slow_local_hint(Config(provider="ollama:m"), "linux")
+    hint = slow_local_hint(Config(provider="ollama:m"), "macos")
     message = with_hint("Task failed: " + "x" * 400, hint)
     assert len(message) == 300 and message.endswith(hint)
     assert with_hint("short", "") == "short"
@@ -68,8 +65,7 @@ def test_the_hint_is_never_cut():
     assert not timed_out("HTTP 500 from host")
 
 
-def test_a_local_model_read_timeout_tells_the_linux_client_what_helps(monkeypatch):
-    as_brain_host(monkeypatch, "linux")
+def test_a_local_model_read_timeout_gives_a_hint(monkeypatch):
 
     class Slow(FakeProvider):
         async def stream(self, *a, **kw):
@@ -80,11 +76,11 @@ def test_a_local_model_read_timeout_tells_the_linux_client_what_helps(monkeypatc
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: Slow())
 
     async def run():
-        async with client("dry-run", platform="linux") as (ws, s):
+        async with client("dry-run", platform="macos") as (ws, s):
             s.cfg.provider = "ollama:qwen2.5vl:3b"
             await send(ws, "input.text.append", text="What app is open on my screen?")
             return await until(ws, "error")
 
     error = asyncio.run(run())
     assert "Timeout" in error["message"] or "time" in error["message"]
-    assert "--max-width 1280" in error["message"]
+    assert "smaller model" in error["message"]

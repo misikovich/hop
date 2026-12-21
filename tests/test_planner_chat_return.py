@@ -21,11 +21,10 @@ import pytest
 from freefall.brain.loop import Brain, BrainConfig, keeps_app
 from freefall.server.dispatch import SessionBrain
 from freefall.commands import parse_line
-from freefall.decide.fake import FakeDecider
+from decide_stub import FakeDecider
 from freefall.providers.fake import FakeProvider
 from freefall.safety.gate import EDITOR_APPS, SafetyGate, return_may_send
 
-from brain_host import as_brain_host
 from test_elements import client, payload
 from test_server import frame, send
 
@@ -55,7 +54,6 @@ async def replay(monkeypatch, elements, script, *, task, decider, risk=None, sta
     planner = FakeProvider(script=script)
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
     ran, asked = [], []
-    as_brain_host(monkeypatch, "macos")
     async with client(decider=decider, platform="macos") as (ws, s):
         await send(ws, "ax.elements", **payload(*elements))
         for state in states:
@@ -151,7 +149,6 @@ def test_return_in_a_search_or_address_field_runs_without_asking(monkeypatch, fi
 
 
 def verdict(monkeypatch, line, focus, platform="macos", app=None):
-    as_brain_host(monkeypatch, platform)
     g = SafetyGate(decider=FakeDecider({"risk": 0.0}), threshold=0.6, platform=platform)
     targets = focus if isinstance(focus, list) else [focus] if focus else []
     return asyncio.run(g.assess(parse_line(line), targets=targets, app=app))
@@ -163,13 +160,11 @@ def verdict(monkeypatch, line, focus, platform="macos", app=None):
     [
         el(1, "AXTextArea", "Message", 0, 0),
         el(1, "AXTextField", "Name", 0, 0),  # a form field: Return submits
-        el(1, "field", "Type a message", 0, 0),  # Windows and Linux
-        el(1, "document", "Compose", 0, 0),
         el(1, "AXTextArea", "Search notes", 0, 0),  # a text area is never a search field
     ],
-    ids=["chat", "form-field", "pc-field", "document", "text-area-named-search"],
+    ids=["chat", "form-field", "text-area-named-search"],
 )
-@pytest.mark.parametrize("platform", ["macos", "windows"])
+@pytest.mark.parametrize("platform", ["macos"])
 def test_return_into_a_text_input_asks_whatever_the_score(monkeypatch, keys, field, platform):
     v = verdict(monkeypatch, f"press {keys}", field, platform)
     assert v.action == "confirm", (keys, field, v)
@@ -181,11 +176,10 @@ def test_return_into_a_text_input_asks_whatever_the_score(monkeypatch, keys, fie
         el(1, "AXSearchField", "Messages", 0, 0),  # the Mac client reports the AXSearchField subrole as the role
         el(1, "AXTextField", None, 0, 0, id="WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD"),  # Safari
         el(1, "AXTextField", "Address and search bar", 0, 0),  # Chrome, Edge
-        el(1, "field", "Address and search bar", 0, 0),  # Chrome on Windows
         el(1, "AXTextField", None, 0, 0, id="urlbar-input"),  # Firefox
         el(1, "AXComboBox", None, 0, 0, placeholder="Search or enter address"),  # Firefox
     ],
-    ids=["search-field", "safari-id", "chrome-omnibox", "chrome-windows", "firefox-id", "firefox-placeholder"],
+    ids=["search-field", "safari-id", "chrome-omnibox", "firefox-id", "firefox-placeholder"],
 )
 def test_return_in_a_search_or_address_field_takes_the_score(monkeypatch, field):
     assert not return_may_send(field)
@@ -199,13 +193,11 @@ def test_return_in_a_search_or_address_field_takes_the_score(monkeypatch, field)
         el(1, "AXTextField", "Search notes", 0, 0),  # a label word is not a search field
         el(1, "AXTextField", "Research topic", 0, 0),
         el(1, "AXComboBox", "URL", 0, 0),
-        el(1, "field", "Find in page", 0, 0),
-        el(1, "field", "Search", 0, 0),  # Windows and Linux report no search role
         el(1, "AXTextField", None, 0, 0, placeholder="Your address"),
         el(1, "AXTextField", "Address and search bar, then Send", 0, 0),  # not the exact name
         el(1, "AXTextArea", None, 0, 0, id="urlbar-input"),  # an address bar id on a text area
     ],
-    ids=["email", "search-label", "research", "url", "find", "pc-search", "placeholder", "not-exact", "text-area"],
+    ids=["email", "search-label", "research", "url", "placeholder", "not-exact", "text-area"],
 )
 def test_a_field_merely_named_like_search_or_an_address_asks(monkeypatch, field):
     assert return_may_send(field)
@@ -272,7 +264,7 @@ DOC = el(1, "document", "Untitled", 0, 0)
 
 
 @pytest.mark.parametrize("app", DOCUMENT_EDITORS)
-@pytest.mark.parametrize("field", [BODY, DOC, CODE_AREAS[0]], ids=["body", "doc", "src"])
+@pytest.mark.parametrize("field", [BODY, CODE_AREAS[0]], ids=["body", "src"])
 @pytest.mark.parametrize("keys", ["return", "enter", "shift+return"])
 def test_return_in_a_document_of_a_document_app_runs_without_asking(monkeypatch, app, field, keys):
     assert verdict(monkeypatch, f"press {keys}", field, app=app).action == "allow"
@@ -290,7 +282,6 @@ def test_return_in_a_code_editors_own_text_area_runs_without_asking(monkeypatch,
     "field",
     [
         BODY,  # unnamed: unsure, asks
-        DOC,
         el(1, "AXTextArea", "Chat Input", 0, 0),  # VS Code chat
         el(1, "AXTextArea", "Ask Copilot or type / for commands", 0, 0),
         el(1, "AXTextArea", None, 0, 0, placeholder="Plan, search, build anything"),  # Cursor's agent box
@@ -306,7 +297,6 @@ def test_return_in_a_code_editors_own_text_area_runs_without_asking(monkeypatch,
     ],
     ids=[
         "unnamed",
-        "doc",
         "vscode-chat",
         "copilot",
         "cursor-agent",
@@ -341,7 +331,7 @@ def test_a_chat_or_terminal_box_asks_in_a_document_app_too(monkeypatch, app, fie
 
 
 @pytest.mark.parametrize("app", NEVER)
-@pytest.mark.parametrize("field", [BODY, DOC, MESSAGE], ids=["body", "doc", "chat"])
+@pytest.mark.parametrize("field", [BODY, MESSAGE], ids=["body", "chat"])
 def test_return_in_a_browser_mail_chat_or_terminal_text_area_still_asks(monkeypatch, app, field):
     assert app.lower() not in EDITOR_APPS
     v = verdict(monkeypatch, "press return", field, app=app)
@@ -350,11 +340,6 @@ def test_return_in_a_browser_mail_chat_or_terminal_text_area_still_asks(monkeypa
 
 def test_return_with_no_known_app_still_asks(monkeypatch):
     assert verdict(monkeypatch, "press return", BODY, app=None).action == "confirm"
-
-
-@pytest.mark.parametrize("app", ["com.apple.Notes", "notepad.exe", "Notepad", "code", "winword"])
-def test_windows_has_no_exemption(monkeypatch, app):
-    assert verdict(monkeypatch, "press return", DOC, platform="windows", app=app).action == "confirm"
 
 
 @pytest.mark.parametrize(
@@ -378,7 +363,6 @@ def test_in_an_editor_a_chord_a_form_field_or_a_chat_box_still_asks(monkeypatch,
 
 
 def test_a_held_cmd_makes_return_a_chord_in_an_editor(monkeypatch):
-    as_brain_host(monkeypatch, "macos")
     g = SafetyGate(decider=FakeDecider({"risk": 0.0}), threshold=0.6, platform="macos")
     v = asyncio.run(g.assess(parse_line("press return"), targets=[BODY], held={"cmd"}, app="com.apple.Notes"))
     assert v.action == "confirm"
@@ -551,12 +535,9 @@ class Stub:
     [
         ("Notes", "background", False, True),  # Background with a target: keys go to its pid
         ("Notes", "background", True, True),
-        ("Notes", "drive", True, True),  # Private Drive: keys go to the target's pid
-        ("Notes", "drive", False, False),  # Drive with Screen capture: a click can bring another app forward
         (None, "background", False, False),  # no target: keys go to the app last pointed at
-        (None, "drive", False, False),
     ],
-    ids=["background", "background-private", "private-drive", "drive-screen", "no-target", "drive-no-target"],
+    ids=["background", "background-private", "no-target"],
 )
 def test_clicks_keep_the_app_only_where_keys_go_to_the_targets_process(target, mode, private, keeps):
     s = Stub(target_app=target, mode=mode, private_capture=private)

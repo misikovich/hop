@@ -4,7 +4,7 @@ import array
 
 import pytest
 
-from freefall.audio.sources import resample
+from freefall.audio.stt import resample
 
 
 @pytest.mark.parametrize(

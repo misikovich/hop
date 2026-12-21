@@ -6,10 +6,9 @@ public struct SessionConfig {
     public var brainURL = URL(string: Freefall.defaultBrainURL)!
     /// Background (acting, pointer untouched) by default; Dry-run on request.
     public var mode: InputMode = .background
-    public var driveConsent = false
     /// The owner token of the brain the app started (BrainProcess), proved
-    /// (never sent) in session.create so that brain honors the user's Drive
-    /// consent, confirmations and Live provider, and required back from it
+    /// (never sent) in session.create so that brain honors the user's
+    /// confirmations and Live provider, and required back from it
     /// before anything else leaves the app. nil for any other brain: there
     /// the brain's own settings decide and this client can only be stricter.
     public var ownerToken: String?
@@ -35,17 +34,10 @@ public struct SessionConfig {
     /// alongside the action: the action never waits for it to land.
     public var flyToTargets = true
     /// Stop a running command when the user touches the mouse or keyboard.
-    /// nil = by mode: on for drive and dry-run, off for background (the user
-    /// keeps working while Freefall acts inside another app; Esc twice still
-    /// stops everything).
+    /// nil = by mode: on for dry-run, off for background (the user keeps
+    /// working while Hop acts inside another app; Esc twice still stops everything).
     public var interruptOnUserInput: Bool? = nil
-    /// Guide never acts, so the user's own clicks (following the pointer)
-    /// never stop it.
-    public var interruptsOnInput: Bool { interruptOnUserInput ?? (mode != .background && mode != .guide) }
-    /// How much pointer motion counts as a takeover (Settings > Safety).
-    /// Applies in Drive and Dry-run; Background keeps Standard.
-    public var pointerTolerance: PointerTolerance = .standard
-    public var takeoverTolerance: PointerTolerance { pointerTolerance.effective(for: mode) }
+    public var interruptsOnInput: Bool { interruptOnUserInput ?? (mode != .background) }
     /// Live mode: play the agent's voice (brain -> client PCM). Off for freefall-client.
     public var speakLive = false
     /// This client streams the microphone (the app). The command-line client
@@ -169,8 +161,7 @@ public final class ClientSession {
     func backend(for command: WireCommand) -> Executor? {
         guard !stopped else { return nil }
         if command.mode == InputMode.dryRun.rawValue { return simulation }
-        guard command.mode == config.mode.rawValue,
-              config.mode != .drive || config.driveConsent else { return nil }
+        guard command.mode == config.mode.rawValue else { return nil }
         return executor
     }
 
@@ -190,6 +181,8 @@ public final class ClientSession {
     var lastState: ClientState?
     var lastFocus: (role: String, title: String, context: String)?
     var lastFocusAfter: String?  // the last command run when `lastFocus` was read
+    var lastFocusRefreshAt: Double = -.infinity
+    var lastFocusPID: pid_t?
     var lastRanCmd: String?  // cmd_id of the last command this client finished
     var seenCmds = SeenCommands()  // each cmd_id runs once per session
     var readingFocus = false
@@ -285,7 +278,7 @@ public final class ClientSession {
     public func start() {
         KeyboardLayout.shared.warmUp()
         connection.onOpen = { [weak self] in self?.opened() }
-        connection.onEvent = { [weak self] in self?.handle($0) }
+        connection.onRawEvent = { [weak self] type, raw in self?.handleRaw(type: type, raw: raw) }
         connection.onMedia = { [weak self] m in
             guard let self, self.mayTalk, m.kind == .voice, self.speakLive, !self.stopped else { return }
             self.voice.play(m.payload)
@@ -294,10 +287,8 @@ public final class ClientSession {
             self?.events.disconnected(why)
             self?.close()
         }
-        // Connect only after the takeover tap is installed in drive mode.
-        if config.inputTap || config.mode == .drive {
+        if config.inputTap {
             let t = UserInputTap(clock: clock)
-            t.tolerance = config.takeoverTolerance
             t.agentBusy = { [weak self] in self?.acceptsTakeover ?? false }
             t.onDecision = { [weak self] d, _ in
                 DispatchQueue.main.async { self?.userInput(d) }
@@ -306,10 +297,6 @@ public final class ClientSession {
                 DispatchQueue.main.async { self?.escapePressed() }
             }
             if !t.start() {
-                if config.mode == .drive {
-                    events.disconnected("Drive requires Input Monitoring")
-                    return
-                }
                 events.log("input tap unavailable; user takeover detection is off")
             }
             tap = t
@@ -335,6 +322,7 @@ public final class ClientSession {
         closed = true
         events.inputStopped()
         connection.onEvent = nil
+        connection.onRawEvent = nil
         connection.onOpen = nil
         connection.onClose = nil
         halt(nack: nil)
@@ -359,15 +347,12 @@ public final class ClientSession {
         let create = SessionCreate(displays: displays, mode: config.mode, inputBackend: executor.inputBackend, targetApp: config.targetApp,
                                    capture: config.captureMode, confirmations: config.confirmations, capabilities: capabilities)
         var data = (try? JSONValue.from(create)) ?? [:]
-        if case .object(var o) = data {
-            o["drive_consent"] = .bool(config.driveConsent)
-            if let token = config.ownerToken {
-                // Prove the token without sending it, and ask the brain to prove it too.
-                let nonce = BrainLaunch.newOwnerToken()
-                o["owner_nonce"] = .string(nonce)
-                o["owner_proof"] = .string(BrainLaunch.ownerProof(token: token, role: .app, nonce: nonce))
-                expectedBrainProof = BrainLaunch.ownerProof(token: token, role: .brain, nonce: nonce)
-            }
+        if case .object(var o) = data, let token = config.ownerToken {
+            // Prove the token without sending it, and ask the brain to prove it too.
+            let nonce = BrainLaunch.newOwnerToken()
+            o["owner_nonce"] = .string(nonce)
+            o["owner_proof"] = .string(BrainLaunch.ownerProof(token: token, role: .app, nonce: nonce))
+            expectedBrainProof = BrainLaunch.ownerProof(token: token, role: .brain, nonce: nonce)
             data = .object(o)
         }
         connection.send(Envelope(type: EventType.sessionCreate, ts: clock.now(), data: data))
@@ -606,8 +591,8 @@ public final class ClientSession {
     // MARK: - Outgoing
 
     func send<T: Encodable>(_ type: String, _ payload: T) {
-        guard mayTalk, let data = try? JSONValue.from(payload) else { return }
-        connection.send(Envelope(type: type, session: sessionID, ts: clock.now(), data: data))
+        guard mayTalk else { return }
+        connection.send(type: type, session: sessionID, ts: clock.now(), payload: payload)
     }
 
     public func resumeInput() {
@@ -622,6 +607,7 @@ public final class ClientSession {
     /// instead of treating it as a new request.
     public func sendText(_ text: String, replay: Bool = false, routineOnly: Bool = false) {
         resumeInput()
+        if connection.isOpen { refreshFocus(thenPublish: true) }
         send(EventType.inputTextAppend, InputTextAppend(text: text, replay: replay ? true : nil,
                                                          routineOnly: routineOnly ? true : nil))
     }
@@ -735,6 +721,7 @@ public final class ClientSession {
     /// carries none: the pointer is then on the popover, not on the app.
     public func endAudio() {
         talk.end()
+        if connection.isOpen { refreshFocus(thenPublish: true) }
         let p = Displays.pointer
         send(EventType.inputAudioEnd, ["pointer": ClientState.Point(x: Double(p.x).rounded(), y: Double(p.y).rounded())])
     }
@@ -762,29 +749,13 @@ public final class ClientSession {
     /// Insert while anything else runs, so the next `type` is the Insert's).
     var insertPending = false
 
-    /// Tests replace this; the app asks macOS which app is frontmost.
-    var targetFrontmostCheck: (() -> Bool)?
-
-    func targetFrontmost() -> Bool {
-        if let check = targetFrontmostCheck { return check() }
-        guard let t = config.targetApp, let pid = Apps.find(t)?.processIdentifier else { return false }
-        return Apps.frontmost?.processIdentifier == pid
-    }
-
-    /// Private mode: Insert types only into the shared app. Background mode
-    /// already types into that app's process alone; Drive types into the
-    /// frontmost app, so there the shared app must be frontmost. Nil = allowed.
-    static func insertRefusal(mode: InputMode, targetApp: String?, targetFrontmost: Bool) -> String? {
-        guard let app = targetApp, !app.isEmpty, mode == .drive, !targetFrontmost else { return nil }
-        return "off_target_app: Private mode inserts only into \(app); switch to it and try again"
-    }
-
     /// Start the always-on live session (voice + screen). Audio then goes to
     /// the live model continuously via `sendAudio`; no `endAudio` needed.
     public func startLive(provider: String? = nil) {
         cancelStopRecovery()
         stopped = false
         tap?.resetKillSwitch()
+        if connection.isOpen { refreshFocus(thenPublish: true) }
         send(EventType.liveStart, LiveStart(provider: provider, speak: speakLive))
     }
 
@@ -853,8 +824,10 @@ public final class ClientSession {
         // A frame goes out: whatever held frames before (even a capture that
         // was restarted while holding) is over.
         if framesHeld != nil { heldFrames(nil, since: 0) }
-        if let bundled = MediaFrame.screen(ts: f.ts, seq: f.seq, jpeg: f.jpeg, meta: f.meta) {
-            connection.send(media: bundled)
+        if let wire = f.wireFrame {
+            connection.send(rawMedia: wire)
+        } else if let wire = MediaFrame.encodedScreen(ts: f.ts, seq: f.seq, jpeg: f.jpeg, meta: f.meta) {
+            connection.send(rawMedia: wire)
         } else {
             connection.send(media: MediaFrame(kind: .jpeg, ts: f.ts, seq: f.seq, payload: f.jpeg))
             send(EventType.mediaFrameMeta, f.meta)
@@ -1039,6 +1012,8 @@ public final class ClientSession {
             return
         }
         readingFocus = true
+        lastFocusRefreshAt = clock.now()
+        lastFocusPID = Apps.frontmost?.processIdentifier
         let app = AXSearch.app(target: config.targetApp, bound: capturer?.bound)
         let after = lastRanCmd
         DispatchQueue.global(qos: .utility).async { [weak self] in
@@ -1073,7 +1048,11 @@ public final class ClientSession {
         // Each read carries the last command that had run when it started
         // (`after_cmd`): the brain discards a read that a later focus-moving
         // command may have made stale, however late the read arrives.
-        refreshFocus()
+        let isIdle = !planning && !busy && live == nil && inFlight == nil && queue.isEmpty
+        let idleFocusDue = front?.processIdentifier != lastFocusPID || (clock.now() - lastFocusRefreshAt) >= 2.0
+        if !isIdle || force || idleFocusDue {
+            refreshFocus()
+        }
         let focus = lastFocus
         var s = ClientState(held: executor.held.names, frontmostApp: frontName, pointerX: p.x.rounded(), pointerY: p.y.rounded(),
                             axFocus: focus.map { ($0.role, $0.title) }, focusContext: focus?.context,
@@ -1093,31 +1072,45 @@ public final class ClientSession {
         coarse.pointer = .init(x: (p.x / 50).rounded() * 50, y: (p.y / 50).rounded() * 50)
         guard coarse != lastState else { return }
         lastState = coarse
-        var data = (try? JSONValue.from(s)) ?? [:]
-        if case .object(var o) = data {
-            o["drive_consent"] = .bool(config.driveConsent)
-            data = .object(o)
-        }
-        connection.send(Envelope(type: EventType.clientState, session: sessionID, ts: clock.now(), data: data))
+        send(EventType.clientState, s)
     }
 
     // MARK: - Incoming
 
+    private enum EventSource {
+        case raw(Data)
+        case envelope(Envelope)
+        func payload<T: Decodable>(_ type: T.Type) -> T? {
+            switch self {
+            case .raw(let data): return (try? JSONDecoder().decode(DecodedEnvelope<T>.self, from: data))?.data
+            case .envelope(let env): return try? env.payload(type)
+            }
+        }
+    }
+
+    func handleRaw(type: String, raw: Data) {
+        routeEvent(type: type, source: .raw(raw))
+    }
+
     func handle(_ env: Envelope) {
+        routeEvent(type: env.type, source: .envelope(env))
+    }
+
+    private func routeEvent(type: String, source: EventSource) {
         // Before the brain is verified only session.created counts: no
         // command, AX query or confirmation from it runs.
-        guard mayTalk || env.type == EventType.sessionCreated else { return }
-        switch env.type {
+        guard mayTalk || type == EventType.sessionCreated else { return }
+        switch type {
         case EventType.sessionCreated:
             guard !brainVerified else { return }  // one per session
-            if let c = try? env.payload(SessionCreated.self), created(c) {
+            if let c = source.payload(SessionCreated.self), created(c) {
                 sessionID = c.session
                 seenCmds.reset()  // a new session numbers its commands from 1 again
                 work.async { [weak self] in self?.executor.clearBrowserChoice() }
                 events.connected(c)
             }
         case EventType.labelUpdated:
-            if let l = try? env.payload(LabelUpdated.self) {
+            if let l = source.payload(LabelUpdated.self) {
                 // The first response can take seconds. A confirmation
                 // is waiting for the user to click or type.
                 planning = l.label == "Thinking" || l.label == "Working"
@@ -1135,7 +1128,7 @@ public final class ClientSession {
             }
         case EventType.commands:
             guard !takeoverPending else { return }  // old commands may still be in flight
-            if let c = try? env.payload(CommandsEvent.self) {
+            if let c = source.payload(CommandsEvent.self) {
                 // A command delivered again never runs twice; the brain
                 // already has (or will get) the first run's result.
                 let fresh = c.cmds.filter { cmd in
@@ -1147,9 +1140,9 @@ public final class ClientSession {
                 pump()
             }
         case EventType.safetyStarted, EventType.safetyFinished:
-            if let s = try? env.payload(SafetyEvent.self) {
-                if env.type == EventType.safetyStarted { preview(s) }
-                events.safety(s, env.type == EventType.safetyFinished)
+            if let s = source.payload(SafetyEvent.self) {
+                if type == EventType.safetyStarted { preview(s) }
+                events.safety(s, type == EventType.safetyFinished)
                 // Blocked, or allowed and then not sent after all (stale target,
                 // repeat guard): no click comes, so the Drop goes back now.
                 if s.outcome == "block" || s.withdrawn == true { overlay?.model.cancelPreview() }
@@ -1157,13 +1150,13 @@ public final class ClientSession {
             }
         case EventType.confirmRequest:
             guard !takeoverPending else { return }
-            if let r = try? env.payload(ConfirmRequest.self) { confirm(r) }
+            if let r = source.payload(ConfirmRequest.self) { confirm(r) }
         case EventType.inkDraw:
-            if let i = try? env.payload(InkDraw.self) { ink(i) }
+            if let i = source.payload(InkDraw.self) { ink(i) }
         case EventType.say:
-            if let s = try? env.payload(SayEvent.self) { say(s.text) }
+            if let s = source.payload(SayEvent.self) { say(s.text) }
         case EventType.taskUpdated:
-            if let t = try? env.payload(TaskUpdated.self) {
+            if let t = source.payload(TaskUpdated.self) {
                 if t.state == "done", overlay?.model.state != .error { overlay?.model.set(state: .done) }
                 if t.state == "done" || t.state == "stopped" {
                     work.async { [weak self] in self?.executor.clearBrowserChoice() }
@@ -1171,9 +1164,9 @@ public final class ClientSession {
                 events.task(t)
             }
         case EventType.axQuery:
-            if let q = try? env.payload(AXQuery.self) { answerAX(q) }
+            if let q = source.payload(AXQuery.self) { answerAX(q) }
         case EventType.liveState:
-            if let l = try? env.payload(LiveState.self) {
+            if let l = source.payload(LiveState.self) {
                 live = l.on ? l : nil
                 if !l.on { voice.flush() }
                 overlay?.model.set(state: l.on && config.sendsMicrophone ? .listening : .idle)
@@ -1181,7 +1174,7 @@ public final class ClientSession {
                 events.liveState(l)
             }
         case EventType.liveTranscript:
-            if let t = try? env.payload(LiveTranscript.self) {
+            if let t = source.payload(LiveTranscript.self) {
                 if t.role == "user" {
                     overlay?.model.transcript(t.text, final: t.final ?? false)
                 } else {
@@ -1190,15 +1183,15 @@ public final class ClientSession {
                 events.liveTranscript(t)
             }
         case EventType.liveActivity:
-            if let a = try? env.payload(LiveActivity.self) {
+            if let a = source.payload(LiveActivity.self) {
                 if a.interrupted == true { voice.flush() }
                 if a.who == "user", a.active, !busy { overlay?.model.set(state: .listening) }
                 events.liveActivity(a)
             }
         case EventType.clockReport:
-            if let c = try? env.payload(ClockReport.self) { events.clock(c) }
+            if let c = source.payload(ClockReport.self) { events.clock(c) }
         case EventType.error:
-            if let e = try? env.payload(ErrorEvent.self) {
+            if let e = source.payload(ErrorEvent.self) {
                 if e.code == "audio", e.speech_fallback == true, config.onDeviceSpeech != nil {
                     let (pcm, turnID) = talk.takeWithTurn()
                     if !pcm.isEmpty {
@@ -1218,7 +1211,7 @@ public final class ClientSession {
                 events.error(e)
             }
         default:
-            events.log("unhandled event \(env.type)")
+            events.log("unhandled event \(type)")
         }
     }
 
@@ -1462,15 +1455,6 @@ public final class ClientSession {
         let cmd = queue.removeFirst()
         inFlight = cmd
         busy = true
-        // An Insert's `type` line, checked before any backend is picked.
-        if insertPending, case .type? = CommandParser.parse(cmd.line)?.command {
-            insertPending = false
-            let mode = cmd.mode.flatMap(InputMode.init(rawValue:)) ?? config.mode
-            if let refusal = Self.insertRefusal(mode: mode, targetApp: config.targetApp, targetFrontmost: targetFrontmost()) {
-                finish(cmd, ExecOutcome(ok: false, error: refusal, via: "none"))
-                return
-            }
-        }
         guard let backend = backend(for: cmd) else {
             finish(cmd, ExecOutcome(ok: false, error: "mode_unavailable", via: "none"))
             return

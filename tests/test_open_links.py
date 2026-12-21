@@ -9,14 +9,13 @@ from freefall.commands import Command, Rejected, parse_line, quote
 from freefall.safety.gate import SafetyGate
 from test_brain import make
 from test_instant import ack, client, send, until
-from brain_host import as_brain_host
 
 
 @pytest.fixture(autouse=True)
 def _mac_brain(monkeypatch):
+    pass
     # The gates in this file name macOS: the brain reads key names like a Mac
     # on every runner (tests/conftest.py).
-    as_brain_host(monkeypatch, "macos")
 
 
 @pytest.mark.parametrize(

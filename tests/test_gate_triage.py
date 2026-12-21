@@ -15,20 +15,19 @@ from typing import Any
 import pytest
 
 from freefall.commands import parse_line
-from freefall.decide.fake import FakeDecider
+from decide_stub import FakeDecider
 from freefall.elements import parse_table
 from freefall.safety.gate import SafetyGate
 from freefall.safety.risk_cache import DecisionCache
 from freefall.safety.triage import LocalTriage, Route
 from freefall.types import Frame
 
-from brain_host import as_brain_host
 from test_elements import SEND, payload
 
 
 @pytest.fixture(autouse=True)
 def _mac_brain(monkeypatch):
-    as_brain_host(monkeypatch, "macos")
+    pass
 
 
 def el(n, role, title, **kw):

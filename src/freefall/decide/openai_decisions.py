@@ -7,8 +7,7 @@ import httpx
 
 from ..providers._http import client
 from ..providers.openai_responses import image_part
-from .base import MalformedDecision
-from .structured import answers, levels, validate
+from .base import MalformedDecision, answers, levels, validate
 
 
 def question(q):

@@ -104,12 +104,6 @@ public enum MicrophoneChoice {
         guard let uid else { return nil }
         return devices.first { $0.uid == uid }
     }
-
-    /// What Settings shows for the saved choice.
-    public static func label(uid: String?, in devices: [AudioInputDevice]) -> String {
-        guard let uid else { return "System default" }
-        return resolve(uid: uid, in: devices)?.name ?? "Not connected, using the system default"
-    }
 }
 
 extension String {

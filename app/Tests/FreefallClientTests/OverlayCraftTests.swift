@@ -231,7 +231,7 @@ import Testing
         let card = NoteCard(text: "Click Continue to save.", icon: "info.circle", accent: Theme.Palette.canopy) {
             closed = true
         }
-        let img = DrawShots.render(card.frame(width: 240), size: CGSize(width: 240, height: 100), scale: 1)
+        let img = renderTestImage(card.frame(width: 240), size: CGSize(width: 240, height: 100), scale: 1)
         #expect(img != nil)
         card.onClose()
         #expect(closed)
@@ -309,7 +309,7 @@ import Testing
         let model = BuddyModel()
         model.set(state: .listening)
         let view = CloudHopButton(model: model, onActivate: {})
-        let img = DrawShots.render(view, size: CGSize(width: 120, height: 110), scale: 1)
+        let img = renderTestImage(view, size: CGSize(width: 120, height: 110), scale: 1)
         #expect(img != nil)
     }
 

@@ -13,11 +13,10 @@ import asyncio
 
 import pytest
 
-from brain_host import as_brain_host
 
 from freefall.commands import parse_line
 from freefall.config import Config
-from freefall.decide.fake import FakeDecider
+from decide_stub import FakeDecider
 from freefall.safety.gate import SafetyGate
 from freefall.server.dispatch import WireGate
 from freefall.server.session import Session
@@ -86,12 +85,7 @@ def test_a_split_delete_shortcut_asks_on_macos(lines, how):
     asks_last(asyncio.run(how(gate(), lines)))
 
 
-@pytest.mark.parametrize("lines", PC_SPLITS, ids=" / ".join)
-@pytest.mark.parametrize("platform", ["windows", "linux"])
-@pytest.mark.parametrize("how", [in_order, streamed], ids=["in order", "streamed"])
-def test_a_split_shift_delete_asks_on_windows_and_linux(monkeypatch, lines, platform, how):
-    as_brain_host(monkeypatch, platform)  # the brain on the same machine reads its key names
-    asks_last(asyncio.run(how(gate(platform), lines)))
+# Windows/Linux split-chord tests removed (Hop is macOS-only).
 
 
 # ------------------------------------------------ risk check on held keys
@@ -142,14 +136,10 @@ def wire_check(reported, lines, confirmations=True, platform="macos"):
         ("macos", ["cmd"]),
         ("macos", ["rightcmd"]),
         ("macos", ["shift", "cmd"]),
-        ("windows", ["shift"]),  # Shift+Delete deletes for good on Windows
-        ("windows", ["rightshift"]),
-        ("windows", ["control", "shift"]),
     ],
 )
 def test_a_key_the_client_reports_held_counts_for_the_gate(monkeypatch, platform, reported):
     # Platform's desync: a reconnect with the modifier still down.
-    as_brain_host(monkeypatch, platform)
     verdicts, asked = wire_check(reported, ["press delete"], platform=platform)
     assert verdicts[0].action == "deny" and verdicts[0].reason.startswith("deletes:")
     assert asked and asked[0][0] == "press delete"
@@ -173,7 +163,6 @@ def test_nothing_reported_and_nothing_held_leaves_a_plain_delete():
 
 @pytest.mark.parametrize("platform, reported", [("macos", "cmd"), ("windows", "shift")])
 def test_an_unreadable_held_report_fails_closed(monkeypatch, platform, reported):
-    as_brain_host(monkeypatch, platform)
     verdicts, asked = wire_check(reported, ["press delete"], platform=platform)
     assert verdicts[0].action == "deny"
 
@@ -185,9 +174,8 @@ def test_letting_go_of_cmd_first_leaves_a_plain_delete(release):
     assert [v.action for v in verdicts] == ["allow", "allow", "allow"]
 
 
-@pytest.mark.parametrize("platform, modifier", [("macos", "cmd"), ("windows", "shift")])
+@pytest.mark.parametrize("platform, modifier", [("macos", "cmd")])
 def test_a_declined_hold_is_not_held(monkeypatch, platform, modifier):
-    as_brain_host(monkeypatch, platform)
 
     async def go():
         g = gate(platform)
@@ -201,10 +189,9 @@ def test_a_declined_hold_is_not_held(monkeypatch, platform, modifier):
 
 @pytest.mark.parametrize(
     "platform, modifier, named",
-    [("macos", "cmd", "deletes: cmd+delete"), ("windows", "shift", "deletes: forwarddelete+shift")],
+    [("macos", "cmd", "deletes: cmd+delete")],
 )
 def test_confirmations_off_allows_and_names_the_shortcut(monkeypatch, platform, modifier, named):
-    as_brain_host(monkeypatch, platform)
     verdicts = asyncio.run(in_order(gate(platform, confirmations=False), [f"hold {modifier}", "press delete"]))
     assert verdicts[-1].action == "allow"
     assert verdicts[-1].reason == f"{named} (confirmations off)"

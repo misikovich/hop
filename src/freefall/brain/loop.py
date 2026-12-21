@@ -10,22 +10,15 @@ newest frame, held modifiers and confirmed commands.
 from __future__ import annotations
 
 import asyncio
-import re
-import sys
 import time
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
-from typing import Callable, TextIO, Protocol
+from typing import Any, Callable, Protocol
 
-from ..console import pad, truncate
-from ..act.events import HeldState, OSEvent
-from ..act.executor import ExecResult, type_refusal
-from ..act.focus import FrontApp, bring_to_front
-from ..act.mapping import Mapping
+from ..types import ExecResult, HeldState
 from ..clock import ActionTiming, SessionClock
 from .. import draw
 from ..commands import (
-    GUIDE_VERBS,
     MAX_LABEL_CHARS,
     MAX_STROKE_POINTS,
     MAX_STROKES_PER_TURN,
@@ -60,22 +53,12 @@ from ..safety.killswitch import KillSwitch
 from ..tasks import TaskStore
 from ..telemetry import Telemetry
 from ..types import Frame
-from ..platforms import resolve_platform
 from .prompt import build_context, system_prompt, view_frame
 from .stream_guard import StreamGuard
 
-DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
 # How long a run or batch that ends on an error, a cancel or a closed
 # connection waits for the move back and release that let go of the mouse.
 LET_GO_TIMEOUT_S = 3.0
-# The CLI input monitor's interrupt for a key the user pressed. While a
-# terminal confirmation is open it is the user's answer, not a takeover.
-# The Return (or keypad Enter) that closed the prompt can reach the monitor's
-# callback a little late: for ANSWER_GRACE_S after the prompt closes only
-# those keys are still the answer; any other key is a takeover.
-ANSWER_KEY = "user key_down"
-ANSWER_GRACE_S = 0.1
-RETURN_KEYCODES = frozenset({0x0D}) if sys.platform == "win32" else frozenset({36, 76})
 # The sink saw a stop after its last await before posting the line: the
 # line was never sent (server/dispatch.py WireSink.execute).
 STOPPED_BEFORE_SEND = "stopped_before_send"
@@ -119,8 +102,7 @@ BACKGROUND_OPENED = (
 
 # Roles that keep keyboard focus once clicked or pressed (Return there
 # submits the field's form or does nothing; it presses no button).
-# "field" and "combobox": the roles the Rust clients (Windows, Linux) report.
-TEXT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "field", "combobox"}
+TEXT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"}
 
 
 def moves_focus(cmd: Command) -> bool:
@@ -192,8 +174,6 @@ class BrainConfig:
     # start the next planner request on the newest frame. It is used only when
     # the next turn's exact prompt, frame and images match; otherwise the
     # request is closed unused (its prompt tokens are still billed).
-    speculate: bool = True
-    speculate_max_calls: int = 2
     app_response_timeout_s: float = 1.5
     dry_run: bool = True
     verify_done: bool = True
@@ -214,7 +194,6 @@ class BrainConfig:
     # Guide mode: the teaching prompt, and every line outside GUIDE_VERBS is
     # refused here before the safety gate or the client sees it. A turn that
     # does not ask to inspect ends the run: the user acts next.
-    guide: bool = False
     # The client's OS from session.create: macos, windows or linux. The
     # planner prompt names ctrl shortcuts instead of cmd off macOS.
     platform: str | None = None  # None: the brain's own OS (platforms.py)
@@ -240,7 +219,6 @@ class BrainConfig:
     # system shortcuts and screenshot chords would do nothing or, posted to
     # the system, reach another app or copy the whole screen. Refused here
     # like Background's, with the rest of that turn.
-    private_drive: bool = False
 
 
 @dataclass
@@ -255,66 +233,6 @@ class _PlannerRequest:
     signature: tuple
 
 
-class _PrefetchError:
-    def __init__(self, exc: BaseException):
-        self.exc = exc
-
-
-class _Prefetch:
-    """A provider stream started ahead of the next turn. Chunks are pumped
-    into a queue while the screen settles; the turn that adopts it reads from
-    the same queue, otherwise aclose() closes the provider stream unused."""
-
-    def __init__(self, signature: tuple, stream):
-        self.signature = signature
-        self._stream = stream
-        self._queue: asyncio.Queue = asyncio.Queue()
-        self._closed = False
-        self._task = asyncio.create_task(self._pump())
-
-    async def _pump(self) -> None:
-        try:
-            async for chunk in self._stream:
-                self._queue.put_nowait(chunk)
-        except asyncio.CancelledError:
-            raise
-        except BaseException as exc:  # the adopting turn sees it as its stream's error
-            self._queue.put_nowait(_PrefetchError(exc))
-        finally:
-            self._queue.put_nowait(None)
-            await self._close_stream()
-
-    async def _close_stream(self) -> None:
-        aclose = getattr(self._stream, "aclose", None)
-        if aclose is not None:
-            try:
-                await aclose()
-            except Exception:
-                pass
-
-    async def __anext__(self):
-        item = await self._queue.get()
-        if item is None:
-            raise StopAsyncIteration
-        if isinstance(item, _PrefetchError):
-            raise item.exc
-        return item
-
-    def __aiter__(self):
-        return self
-
-    async def aclose(self) -> None:
-        self._closed = True
-        if not self._task.done():
-            self._task.cancel()
-        await asyncio.gather(self._task, return_exceptions=True)
-        await self._close_stream()
-
-
-# macOS chords loginwindow handles even when posted to one app's process
-# (verified: control+cmd+q sent to a single pid locks the screen): lock,
-# log out, Force Quit, sleep, restart and shut down. Never sent in Background
-# or Private Drive; the client refuses them in every acting mode too.
 SESSION_COMBOS_MACOS = [
     {"control", "cmd", "q"},
     {"cmd", "shift", "q"},
@@ -338,65 +256,25 @@ SYSTEM_COMBOS_MACOS = [
 # are the parsed ones: win and super are `cmd`, alt is `option`, ctrl is
 # `control`. control+space is left out on purpose: in an editor it is the
 # app's own completion shortcut.
-GLOBAL_COMBOS = {
-    "macos": [
-        {"cmd", "space"},
-        {"cmd", "option", "space"},
-        {"cmd", "tab"},
-        {"cmd", "shift", "tab"},
-        *SESSION_COMBOS_MACOS,
-        *SYSTEM_COMBOS_MACOS,
-    ],
-    "windows": [
-        {"cmd"},
-        {"cmd", "s"},
-        {"cmd", "r"},
-        {"cmd", "tab"},
-        {"control", "escape"},
-        {"option", "tab"},
-        {"option", "shift", "tab"},
-    ],
-    "linux": [
-        {"cmd"},
-        {"cmd", "space"},
-        {"cmd", "tab"},
-        {"option", "tab"},
-        {"option", "shift", "tab"},
-        {"option", "f2"},
-    ],
-}
-
-
-# macOS screenshot chords: cmd+shift+3/4/5 save or (with control) copy
-# the whole screen or a part of it, outside the shared app.
-SCREENSHOT_COMBOS = [{"cmd", "shift", k} | c for k in ("3", "4", "5") for c in (set(), {"control"})]
+GLOBAL_COMBOS_MACOS = [
+    {"cmd", "space"},
+    {"cmd", "option", "space"},
+    {"cmd", "tab"},
+    {"cmd", "shift", "tab"},
+    *SESSION_COMBOS_MACOS,
+    *SYSTEM_COMBOS_MACOS,
+]
 
 
 def chord_keys(keys: list[str]) -> set[str]:
-    """The keys of a chord as compared: right-hand modifiers as left, fn and
-    globe dropped (only control, cmd, option, shift and the main key count)."""
     out = {k.removeprefix("right") if k.startswith("right") and k != "right" else k for k in keys}
     return out - {"fn", "globe"}
 
 
-def private_drive_shortcut(cmd: Command, platform: str | None = None) -> bool:
-    """True for a `press` Private Drive refuses: a system-wide shortcut, or
-    on macOS a screenshot chord."""
-    if global_shortcut(cmd, platform):
-        return True
-    if cmd.verb != "press" or resolve_platform(platform) != "macos":
-        return False
-    keys = chord_keys(cmd.args["keys"])
-    return keys in SCREENSHOT_COMBOS
-
-
 def global_shortcut(cmd: Command, platform: str | None = None) -> bool:
-    """True for a `press` of a system-wide shortcut on this platform, such as
-    cmd+space on macOS or win or alt+tab on Windows."""
     if cmd.verb != "press":
         return False
-    keys = chord_keys(cmd.args["keys"])
-    return keys in GLOBAL_COMBOS[resolve_platform(platform)]
+    return chord_keys(cmd.args["keys"]) in GLOBAL_COMBOS_MACOS
 
 
 def same_app(opened: str, front: str, *, opened_kind: str | None = None) -> bool:
@@ -426,20 +304,6 @@ class RunResult:
     failed_model: str = ""
 
 
-class Printer:
-    def __init__(self, clock: SessionClock, out: TextIO | None = None):
-        self.clock = clock
-        self.out = out or sys.stdout
-
-    def __call__(self, msg: str) -> None:
-        self.out.write(f"[{self.clock.now():7.3f}] {msg}\n")
-        self.out.flush()
-
-    def raw(self, msg: str) -> None:
-        self.out.write(msg + "\n")
-        self.out.flush()
-
-
 def _mono_to_session(clock: SessionClock, mono: float | None) -> float | None:
     return None if mono is None else clock.from_mono(mono)
 
@@ -457,7 +321,7 @@ class CommandSink(Protocol):
     killswitch: KillSwitch
 
     async def execute(self, cmd: Command, frame: Frame | None) -> ExecResult: ...
-    def release_all(self) -> list[OSEvent]: ...
+    def release_all(self) -> list[Any]: ...
 
 
 class Brain:
@@ -481,15 +345,16 @@ class Brain:
         tasks: TaskStore | None = None,
         killswitch: KillSwitch | None = None,
         config: BrainConfig | None = None,
-        printer: Printer | Callable[[str], None] | None = None,
+        printer: Callable[[str], None] | None = None,
         cursor: Callable[[], tuple[float, float]] | None = None,
         ax_chain: Callable[[float, float], list] | None = None,
         user_idle: Callable[[], float] | None = None,
         pointer=None,
         elements=None,
         app_notes=None,
-        front_app: FrontApp | None = None,
+        front_app: Any = None,
         frames_held: Callable[[], tuple[str, float] | None] | None = None,
+        frames_released: asyncio.Event | None = None,
         frame_ready: Callable[[Frame], bool] | None = None,
     ):
         self.provider = provider
@@ -497,6 +362,7 @@ class Brain:
         # screen frames, else None (server/session.py). No turn plans on, and
         # no done is judged from, a frame that arrived before the hold.
         self.frames_held = frames_held
+        self.frames_released = frames_released
         self._verify_held: str | None = None  # why the last done check was not judged
         self.frame_ready = frame_ready
         # Reads and activates the frontmost app (act/focus.py); the CLI sets
@@ -507,8 +373,6 @@ class Brain:
         # in. An approved click after it records the app it brought forward
         # (`_retarget`). Until a keyboard line has been refocused,
         # `_refocus_due` is set.
-        self._refocus_due = False
-        self._refocus_target: int | None = None
         self._answered_in: int | None = None
         # The target this line was refocused to; re-read right before the send.
         self._send_to: int | None = None
@@ -520,7 +384,6 @@ class Brain:
         # The user's per-app notes (app_notes.AppNotes); None = none sent.
         self.app_notes = app_notes
         # Pointer lane for `point "..."` lines; None = not available here.
-        self.pointer = pointer
         # Accessibility element tables from the client (elements.ElementStore);
         # None = no tables here, coordinates only.
         self.elements = elements
@@ -549,9 +412,9 @@ class Brain:
         self.telemetry = telemetry
         self.tasks = tasks or TaskStore()
         self.note_task_id: int | None = None  # the CLI shares its database with other processes
-        self.killswitch = killswitch or executor.killswitch
+        self.killswitch = killswitch or getattr(executor, "killswitch", None) or KillSwitch()
         self.cfg = config or BrainConfig()
-        self.print = printer or Printer(clock)
+        self.print = printer or (lambda _msg: None)
         self.cursor = cursor
         self.ax_chain = ax_chain
         self.user_idle = user_idle
@@ -564,11 +427,6 @@ class Brain:
         self.timings: list[ActionTiming] = []
         self.extra_images: list[Frame] = []
         self.interrupted = asyncio.Event()
-        # A terminal confirmation is open, and when the last one opened and
-        # closed (time.monotonic): see ANSWER_KEY and _answers_prompt.
-        self._answering = False
-        self._asked_t = float("inf")
-        self._answered_t = float("-inf")
         # User takeovers that were not ignored: the CLI stops a type line
         # when this changes while it types (Executor.user_event_count).
         self.takeovers = 0
@@ -581,8 +439,6 @@ class Brain:
         self._failed_double_at: int | None = None
         self._changes_at_mutation: int | None = None  # the ring's change count before that command
         self._seq_at_mutation: int | None = None  # the ring's newest frame seq before that command
-        self._prefetch: _Prefetch | None = None  # speculative next-turn stream
-        self._speculate_calls = 0  # speculative requests started in this run
         self._watchers: list[asyncio.Task] = []  # app-response clocks, outlive their turn
         self._hold: asyncio.Event | None = None  # set = the next turn's commands may run
         self._turn_mutated = False
@@ -631,33 +487,9 @@ class Brain:
         if self.telemetry:
             self.telemetry.event(type_, **fields)
 
-    def _answers_prompt(self, keycode: int | None, at: float) -> bool:
-        """Was a key pressed at `at` (time.monotonic, on the monitor's
-        thread) part of the answer to a terminal confirmation? The loop may
-        handle the key's callback long after it was pressed (it is busy
-        posting a typed chunk), so the window is judged by when the key was
-        pressed, never by when the loop got to it."""
-        if at < self._asked_t:
-            # Pressed before the last prompt opened, even when the loop
-            # handles it only while that prompt is open: a takeover.
-            return False
-        if self._answering:
-            return True
-        # Any key pressed while the prompt was open, or a Return or keypad
-        # Enter that came up to ANSWER_GRACE_S after it closed (also one that
-        # reads the same time as the close on a 15.6 ms Windows clock). Any
-        # other key at or after the close is a takeover.
-        return at < self._answered_t or (keycode in RETURN_KEYCODES and at - self._answered_t < ANSWER_GRACE_S)
-
     def interrupt(self, reason: str = "user input", keycode: int | None = None, at: float | None = None) -> None:
         """Called from the input monitor (on the loop) when the user takes
         over. `at`: time.monotonic when the key was pressed (None: now)."""
-        if reason == ANSWER_KEY and self._answers_prompt(keycode, time.monotonic() if at is None else at):
-            # The user is typing the answer to a terminal confirmation (y,
-            # Return), or its Return arrived late: not a takeover. The kill
-            # switch (Esc twice) and a mouse takeover still stop the line.
-            self._log("interrupt_ignored", reason=reason)
-            return
         if reason.startswith("user"):
             self.takeovers += 1
             if self._target_pending:
@@ -679,15 +511,6 @@ class Brain:
             if text.strip() != self.task.strip():
                 self.feedback.append(f"The user finished speaking; full request: {text!r}")
                 self.task = text
-
-    def _cursor_px(self, frame: Frame) -> tuple[int, int] | None:
-        if not self.cursor or frame.display is None:
-            return None
-        try:
-            gx, gy = self.cursor()
-        except Exception:
-            return None
-        return Mapping.for_frame(frame).to_shot(gx, gy)
 
     async def _decide(self, questions, *, text: str, images=()) -> list | None:
         if self.decider is None:
@@ -712,79 +535,18 @@ class Brain:
         return answers
 
     # --------------------------------------------------------------- grounding
-    async def ground_target(self, utterance: str, frame: Frame) -> None:
-        """Resolve 'this/that' to an AX element near the cursor via `target`."""
-        if not DEICTIC.search(utterance) or not self.ax_chain or not self.cursor or frame.display is None:
-            return
-        try:
-            gx, gy = self.cursor()
-            chain = self.ax_chain(gx, gy)
-        except Exception:
-            return
-        labels, seen = [], set()
-        for el in chain:
-            lbl = el.label()
-            if lbl not in seen:
-                seen.add(lbl)
-                labels.append((lbl, el))
-        if len(labels) < 2:
-            if labels:
-                self.hints.append(f"Element under the cursor: {labels[0][0]}")
-            return
-        answers = await self._decide(
-            [dq.target([l for l, _ in labels])], text=f"User said: {utterance}", images=[frame]
-        )
-        if not answers or answers[0].choice is None:
-            return
-        el = dict(labels)[answers[0].choice]
-        m = Mapping.for_frame(frame)
-        center = m.to_shot(el.x + el.w / 2, el.y + el.h / 2) if el.w else None
-        if center and self.space == NORM1000:
-            center = (round(center[0] * 1000 / frame.width), round(center[1] * 1000 / frame.height))
-        where = f" at {center[0]} {center[1]}" if center else ""
-        self.hints.append(f"User most likely means: {answers[0].choice}{where}")
-        self.print(f"target -> {answers[0].choice}{where}")
-
     # ---------------------------------------------------------------- dispatch
     def refuses(self, cmd: Command) -> bool:
-        """Guide mode never acts: True for every line it does not allow.
-        Background mode: True for global shortcuts and the rest of their turn,
-        but never for the move back and release that let go of the mouse.
-        After a refusal skips the rest of a turn, a release line still runs:
-        letting go of what is held always does (as `_stroke_limit`), so a
-        `hold shift` before the refused line is not left down."""
-        if self._refused_turn and not self.cfg.guide and self._lets_go(cmd):
+        if self._refused_turn and self._lets_go(cmd):
             return False
-        if (
-            self.cfg.background
-            and not self._releasing
-            and (self._refused_turn or global_shortcut(cmd, self.cfg.platform))
-        ):
+        if self.cfg.background and not self._releasing and (self._refused_turn or global_shortcut(cmd)):
             return True
-        if (
-            self.cfg.private_drive
-            and not self._releasing
-            and (self._refused_turn or private_drive_shortcut(cmd, self.cfg.platform))
-        ):
-            return True
-        if not self.cfg.guide and not self._releasing and (self._refused_turn or self._type_too_long(cmd)):
-            return True  # a type line too long for this backend, and the rest of its turn
-        return self.cfg.guide and cmd.verb not in GUIDE_VERBS
+        return False
 
     def _lets_go(self, cmd: Command) -> bool:
-        """A release that lets go of something: any key, or the mouse while it is held."""
         if cmd.verb != "release":
             return False
         return cmd.args.get("key") != "mouse" or self._held_at is not None or self.gate.mouse_held()
-
-    def _type_too_long(self, cmd: Command) -> str | None:
-        """The refusal for a `type` line longer than the backend types in one
-        line (Windows: `max_type_chars`, public #1260), else None. Refused here,
-        not by the executor, so the run goes on and the model splits the text."""
-        limit = getattr(getattr(self.executor, "backend", None), "max_type_chars", None)
-        if cmd.verb != "type" or limit is None:
-            return None
-        return type_refusal(len(cmd.args.get("text", "")), limit)
 
     def _not_run(self, cmd: Command) -> None:
         """A line that did not run (refused, skipped, denied or failed) was
@@ -798,65 +560,18 @@ class Brain:
             assessment.cancel()
         timing.dispatched_t = self.clock.now()
         timing.extra["verdict"] = "deny"
-        timing.extra["verdict_reason"] = "not allowed in this mode"
-        if not self.cfg.guide:
-            # Background: never a `done` from a turn whose plan could not run.
-            if self._refused_turn:
-                self.confirmed.append(f"{cmd.as_written} (skipped: an earlier line was refused)")
-            else:
-                self._refused_turn = True
-                if (why := self._type_too_long(cmd)) is not None:
-                    n = len(cmd.args.get("text", ""))
-                    timing.extra["verdict_reason"] = "too long for one type line"
-                    self.confirmed.append(f"type ({n} characters) (refused: too long for one type line)")
-                    self.feedback.append(f"{why} The rest of that turn was skipped.")
-                    self.print(f"  REFUSED type of {n} characters: too long for one type line")
-                    self._log("type_too_long", chars=n)
-                    self._finish_timing(timing)
-                    return
-                if self.cfg.private_drive:
-                    timing.extra["verdict_reason"] = "not allowed in Private mode"
-                    self.confirmed.append(f"{cmd.as_written} (refused: private mode)")
-                    if resolve_platform(self.cfg.platform) == "macos":
-                        why = (
-                            "in Private mode keys go only to the shared app, so system shortcuts (app search, "
-                            "the app switcher) and screenshots do nothing"
-                        )
-                    else:
-                        why = "in Private mode system shortcuts and screenshots are not sent"
-                    self.feedback.append(
-                        f"{cmd.as_written} refused: {why}. Work inside the shared app. "
-                        "The rest of that turn was skipped."
-                    )
-                    self.print(f"  REFUSED {cmd.raw}: private mode")
-                    self._log("private_refused", line=cmd.raw)
-                    self._finish_timing(timing)
-                    return
-                timing.extra["verdict_reason"] = "not allowed in Background mode"
-                self.confirmed.append(f"{cmd.as_written} (refused: background mode)")
-                can_open = self.cfg.app_client and resolve_platform(self.cfg.platform) == "macos"
-                how = (
-                    'To launch or switch to an app write open "App Name".'
-                    if can_open
-                    else "Work inside the app you are given, or click inside one of its windows."
-                )
-                self.feedback.append(
-                    f"{cmd.as_written} refused: in Background mode keys go only to the target app (the app you "
-                    f"selected or clicked in), so system shortcuts (app search, the app switcher) do nothing. "
-                    f"{how} The rest of that turn was skipped."
-                )
-                self.print(f"  REFUSED {cmd.raw}: background mode")
-                self._log("background_refused", line=cmd.raw)
-            self._finish_timing(timing)
-            return
-        timing.extra["verdict_reason"] = "Guide mode never acts"
-        self.confirmed.append(f"{cmd.as_written} (refused: guide mode never acts)")
-        self.feedback.append(
-            f"{cmd.as_written} refused: Guide mode never acts. Show it with point, circle or arrow "
-            "and let the user do it."
-        )
-        self.print(f"  REFUSED {cmd.raw}: guide mode")
-        self._log("guide_refused", line=cmd.raw)
+        timing.extra["verdict_reason"] = "not allowed in Background mode"
+        if self._refused_turn:
+            self.confirmed.append(f"{cmd.as_written} (skipped: an earlier line was refused)")
+        else:
+            self._refused_turn = True
+            self.confirmed.append(f"{cmd.as_written} (refused: background mode)")
+            self.feedback.append(
+                f"{cmd.as_written} refused: in Background mode keys go only to the target app, so system shortcuts "
+                'do nothing. To launch or switch to an app write open "App Name". The rest of that turn was skipped.'
+            )
+            self.print(f"  REFUSED {cmd.raw}: background mode")
+            self._log("background_refused", line=cmd.raw)
         self._finish_timing(timing)
 
     def refuses_draw(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Task | None) -> bool:
@@ -1216,207 +931,7 @@ class Brain:
         self._finish_timing(timing)
 
     async def _finalize(self, cmd: Command, assessed: Verdict) -> Verdict:
-        """gate.finalize. In the CLI the user answers a confirmation at the
-        terminal, and the input monitor sees those keys: while the prompt is
-        open they are the answer, not a takeover (`interrupt`)."""
-        confirm = self.gate.confirm
-        if confirm is None or self.cfg.app_client:
-            return await self.gate.finalize(cmd, assessed)
-
-        async def answered(c: Command, v: Verdict) -> bool:
-            return await self._ask_terminal(confirm, c, v)
-
-        self.gate.confirm = answered
-        try:
-            return await self.gate.finalize(cmd, assessed)
-        finally:
-            self.gate.confirm = confirm
-
-    async def _ask_terminal(self, confirm, c: Command, v: Verdict) -> bool:
-        """One terminal confirmation (the gate's, or `_ask_to_adopt`'s). While
-        it is open the keys the user types are the answer, not a takeover."""
-        self._answering = True
-        self._asked_t = time.monotonic()
-        try:
-            if self.front_app is not None:
-                # Every prompt records the app in front again (an approved
-                # click may have brought another app forward since the
-                # last one), unless that is the app the user answered the
-                # last prompt in: then the terminal is still in front and
-                # the target recorded before stays. Not readable: no
-                # target, and the next keyboard line is refused.
-                front = await asyncio.to_thread(self.front_app.front_pid)
-                if front is None or front != self._answered_in:
-                    self._refocus_target = front
-                    self._target_pending = False
-            ok = await confirm(c, v)
-        finally:
-            self._answering = False
-            self._answered_t = time.monotonic()
-            if self.front_app is not None:
-                self._refocus_due = True
-                self._answered_in = None
-        if self.front_app is not None:
-            self._answered_in = await asyncio.to_thread(self.front_app.front_pid)
-        return ok
-
-    async def _ask_to_adopt(self, cmd: Command, pid: int) -> str | None:
-        """A click is pending and an app that is neither the old target nor
-        the terminal is in front: it may be the app the click brought, or one
-        that came forward on its own (a Gatekeeper or update dialog). Ask the
-        user, through the terminal prompt, before typing into it. Returns None
-        on a yes (the prompt re-recorded the target and the app answered in,
-        as any prompt does), else the reason the line is refused: no terminal
-        prompt here, an unreadable bundle id, a system agent on the floor list
-        (`ADOPT_NEVER`, refused without asking), or a no."""
-        confirm = self.gate.confirm
-        if confirm is None or self.cfg.app_client or self.front_app is None:
-            return "adopt_cannot_ask"
-        bundle = await asyncio.to_thread(self.front_app.bundle_id, pid)
-        if bundle is None:
-            return "adopt_bundle_unknown"
-        if bundle.lower() in ADOPT_NEVER:
-            self._log("refocus", line=cmd.verb, result="adopt_never", bundle=bundle)
-            return "adopt_never"
-        name = await asyncio.to_thread(self.front_app.app_name, pid) or bundle
-        verdict = Verdict("confirm", reason=f'the click brought "{name}" ({bundle}) forward; type into it?')
-        self._log("refocus", line=cmd.verb, result="adopt_ask", bundle=bundle)
-        # The prompt records the app in front when it opens as the target, as
-        # every prompt does. Only an explicit yes that still names this app
-        # may keep it: on a no, a timeout, EOF, Ctrl+C, an exception, or a
-        # yes after the app in front changed (`adopt_changed`), the target
-        # is dropped. A refusal can become "skipped: interrupted" (mouse input
-        # while answering) and the run goes on: the next keyboard line before
-        # a new prompt must then be refused (`no_target`), never sent to it.
-        adopted = False
-        try:
-            if not await self._ask_terminal(confirm, cmd, verdict):
-                return "adopt_declined"
-            target, answered_in = self._refocus_target, self._answered_in
-            if self._target_pending or target != pid or answered_in is None or target == answered_in:
-                return "adopt_changed"
-            adopted = True
-            return None
-        finally:
-            if not adopted:
-                self._refocus_target = None
-                self._target_pending = False
-                self._log("refocus", line=cmd.verb, result="adopt_target_dropped")
-
-    async def _refocus(self, cmd: Command) -> str | None:
-        """Issue #236: before the first keyboard line after a terminal
-        confirmation, bring the target app back to the front and check it is
-        frontmost. Returns TARGET_NOT_IN_FRONT when it cannot (the line must
-        not be sent), else None. Also refused: no target (the frontmost app
-        could not be read) and a target that is the app the user answered in
-        (the terminal was in front when the prompt opened), since typing
-        there is what this guards against; the app the user answered in
-        could not be read (the terminal check cannot be made); a third app
-        in front, neither the target nor the app the user answered in, when
-        no click is pending (a dialog that came forward on its own), or
-        unreadable. With a pending target (`_retarget`: a click left the
-        terminal in front): the terminal or the old target in front is
-        refused (the click brought nothing that can be confirmed), and any
-        other app in front is adopted as the target only after the user says
-        yes at a terminal prompt (`_ask_to_adopt`; system agents and an
-        unreadable bundle id are refused without asking). On success the target is kept in `_send_to`
-        for `_still_in_front`."""
-        if not self._refocus_due or self.front_app is None or not sends_keys(cmd) or self._stopping():
-            return None
-        target, answered_in = self._refocus_target, self._answered_in
-        if target is None or answered_in is None or target == answered_in:
-            if target is None:
-                result = "no_target"
-            elif answered_in is None:
-                result = "answered_in_unknown"
-            else:
-                result = "target_is_terminal"
-            return self._refuse_keys(cmd, result)
-        front = await asyncio.to_thread(self.front_app.front_pid)
-        if self._target_pending:
-            if front is None or front == answered_in:
-                return self._refuse_keys(cmd, "pending_terminal_in_front")
-            if front == target:
-                return self._refuse_keys(cmd, "pending_old_target_in_front")
-            why = await self._ask_to_adopt(cmd, front)
-            if why is not None:
-                return self._refuse_keys(cmd, why)
-            if self._stopping():
-                return None  # stopped during the ask: the stop check skips the line
-            # A yes for this app: the ask recorded it as the target (clearing
-            # pending) and the app the user answered in.
-            target, answered_in = self._refocus_target, self._answered_in
-            front = await asyncio.to_thread(self.front_app.front_pid)
-            if front != target and front != answered_in:
-                return self._refuse_keys(cmd, "other_app_in_front")
-            self._log("refocus", line=cmd.verb, result="adopted")
-        elif front != target and front != answered_in:
-            return self._refuse_keys(cmd, "other_app_in_front")
-        how = await asyncio.to_thread(bring_to_front, self.front_app, target)
-        self._log("refocus", line=cmd.verb, result="ok" if how else "not_in_front", via=how)
-        if not how:
-            return self._refuse_keys(cmd, None)
-        self._refocus_due = False
-        self._send_to = target
-        return None
-
-    async def _still_in_front(self, cmd: Command) -> str | None:
-        """Issue #236: right before a refocused keyboard line is sent, read
-        the front app once more. Another app may have come forward during or
-        after the activation (a late window from an earlier click): refused,
-        TARGET_NOT_IN_FRONT. No refocus for this line: None."""
-        target = self._send_to
-        if target is None or self.front_app is None:
-            return None
-        front = await asyncio.to_thread(self.front_app.front_pid)
-        if front == target:
-            return None
-        self._refocus_due = True
-        return self._refuse_keys(cmd, "moved_before_send")
-
-    def _refuse_keys(self, cmd: Command, result: str | None) -> str:
-        if result is not None:
-            self._log("refocus", line=cmd.verb, result=result)
-        self.print(f"  REFUSED {cmd.verb} line: {TARGET_NOT_IN_FRONT}")
-        return TARGET_NOT_IN_FRONT
-
-    async def _retarget(self, cmd: Command) -> None:
-        """Issue #236: an approved line that may bring another app forward (a
-        click, `open`) ran after a prompt and before any keyboard line. Wait
-        briefly for the front app to change from the one the user answered
-        in, and record it as the target, so a keyboard line after the user
-        goes back to the terminal is sent to that app, not to the app
-        recorded at the prompt. Still the terminal when the wait ends: the
-        target is pending (the app the click brings may come later; see
-        `_refocus`). Not readable: no target (the keyboard line is refused). The app the
-        user answered in unknown: nothing to compare with, so no retarget
-        (the keyboard line is refused in `_refocus`)."""
-        if not self._refocus_due or self.front_app is None or sends_keys(cmd) or not moves_focus(cmd):
-            return
-        if self._answered_in is None:
-            return
-        front = await asyncio.to_thread(self._front_after_line)
-        if front is None or front != self._answered_in:
-            self._refocus_target = front
-            self._target_pending = False
-            self._log("refocus", line=cmd.verb, result="retarget" if front is not None else "no_target")
-        else:
-            # A second click that leaves the terminal in front re-arms pending
-            # from this click (log only).
-            result = "pending_rearmed" if self._target_pending else "pending"
-            self._target_pending = True
-            self._log("refocus", line=cmd.verb, result=result)
-
-    def _front_after_line(self) -> int | None:
-        assert self.front_app is not None
-        front = None
-        for i in range(max(1, round(RETARGET_WAIT_S / RETARGET_POLL_S))):
-            if i:
-                time.sleep(RETARGET_POLL_S)
-            front = self.front_app.front_pid()
-            if front is not None and front != self._answered_in:
-                return front
-        return front
+        return await self.gate.finalize(cmd, assessed)
 
     async def _dispatch(
         self,
@@ -1482,11 +997,6 @@ class Brain:
         if cmd.verb == "inspect":
             self._inspected = True
         cmd = self._snap(cmd)
-        if cmd.verb == "point":
-            if assessment is not None:
-                assessment.cancel()  # each line the pointer returns is gated on its own
-            await self._point(cmd, timing, frame)
-            return
         # A note belongs to the task at dispatch, even if the active task
         # changes while we wait for the client to accept the command. A CLI
         # run keeps its notes on its own task (note_task_id).
@@ -1553,22 +1063,14 @@ class Brain:
             self._not_run(cmd)  # the planned focus never happened
             self._stop_on_refused(cmd, f"{cmd.verb} denied")  # after the let-go above, which a stop would skip
             return
-        self._send_to = None
-        refocus_error = await self._refocus(cmd)
         if self._stopping():
-            # Stopped while the gate ran (a decider call, a confirmation):
-            # a stopped run sends nothing more.
             self._skip_stopped(cmd, timing, held)
             return
-        refocus_error = refocus_error or await self._still_in_front(cmd)
-        changes0 = getattr(self.ring, "changes", None)  # counted, not timed: see _settle
+        changes0 = getattr(self.ring, "changes", None)
         seq0 = getattr(self.ring, "seq", None)
-        if refocus_error:
-            res = ExecResult(cmd, error=refocus_error)
-        else:
-            res = await self.executor.execute(
-                replace(cmd, args={**cmd.args, "ax_only": True}) if verdict.fast else cmd, frame
-            )
+        res = await self.executor.execute(
+            replace(cmd, args={**cmd.args, "ax_only": True}) if verdict.fast else cmd, frame
+        )
         if res.error == STOPPED_BEFORE_SEND:
             self._skip_stopped(cmd, timing, held)  # the sink saw the stop before it posted
             return
@@ -1593,13 +1095,9 @@ class Brain:
             elif self._stopping():
                 self._skip_stopped(cmd, timing, held)  # stopped during the re-check: no re-send
                 return
-            elif refocus_error := await self._refocus(cmd):  # the re-check may have asked
-                res = ExecResult(cmd, error=refocus_error)
             elif self._stopping():
                 self._skip_stopped(cmd, timing, held)
                 return
-            elif refocus_error := await self._still_in_front(cmd):
-                res = ExecResult(cmd, error=refocus_error)
             else:
                 res = await self.executor.execute(cmd, frame)
                 if res.error == STOPPED_BEFORE_SEND:
@@ -1608,8 +1106,6 @@ class Brain:
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
         if moves_focus(cmd):
             self._note_focus_moved()
-        if res.error is None:
-            await self._retarget(cmd)
         if mouse and res.error is None:
             self._held_at = hold_at if cmd.verb == "hold" else None
         elif cmd.verb == "release" and cmd.args.get("key") == "all" and res.error is None:
@@ -1640,13 +1136,9 @@ class Brain:
         obs = getattr(self.executor, "last_observed", None)
         if res.error is None and isinstance(obs, dict) and obs:
             timing.extra["observed"] = dict(obs)
-            if (
-                not self.cfg.dry_run
-                and not self.cfg.guide
-                and (
-                    {"role", "title", "focused"} & obs.keys()
-                    or obs.get("via") not in (None, "", "noop", "dry-run", "overlay")
-                )
+            if not self.cfg.dry_run and (
+                {"role", "title", "focused"} & obs.keys()
+                or obs.get("via") not in (None, "", "noop", "dry-run", "overlay")
             ):
                 pairs = ", ".join(f"{k}={v}" for k, v in obs.items())
                 self.feedback.append(f"{cmd.as_written} observed (untrusted app text): {pairs}")
@@ -1686,80 +1178,7 @@ class Brain:
         if self.stops_on_refused_line and (cmd.verb in MUTATING or cmd.verb == "release"):
             self.killswitch.trigger(why)
 
-    async def _point(self, cmd: Command, timing: ActionTiming, frame: Frame) -> None:
-        """Hand one instruction to the pointer lane; gate and run each line it returns."""
-        timing.extra["verdict"] = "allow"
-        if self.pointer is None:
-            timing.dispatched_t = self.clock.now()
-            timing.extra["error"] = "no_pointer"
-            self.confirmed.append(f"{cmd.raw} (error: no pointer lane)")
-            self.feedback.append(
-                "point is unavailable here: it needs FREEFALL_POINTER and a client with a target app. "
-                "Use click/move/scroll lines instead."
-            )
-            self._finish_timing(timing)
-            return
-        sub_index = 0
-
-        async def dispatch(line: str) -> bool:
-            nonlocal sub_index
-            if self.killswitch.stopped or self.interrupted.is_set():
-                return False
-            f = self.ring.newest() or frame
-            sub = parse_line(line, width=f.width, height=f.height)
-            if not isinstance(sub, Command) or sub.verb == "point":
-                return False
-            sub_index += 1
-            now = self.clock.now()
-            t = ActionTiming(timing.turn, timing.index, f"{line}  [point {sub_index}]", f.t, now, now, now, now)
-            self.print(f"  point -> {line}")
-            try:
-                await self._dispatch(sub, t, f)
-            except Exception:
-                # The pointer lane may swallow it (Dexter's sender does): a
-                # line that raised is a failed line, so the run stops.
-                if self.stops_on_refused_line:
-                    self.killswitch.trigger(f"{line} inside {cmd.raw} failed with an error")
-                raise
-            last = self.timings[-1] if self.timings else None
-            ok = last is t and t.extra.get("verdict") != "deny" and not t.extra.get("error")
-            if not ok and self.stops_on_refused_line:
-                self.killswitch.trigger(f"{line} inside {cmd.raw} was denied or failed")
-            return ok
-
-        instruction = cmd.args["text"]
-        self.print(f"point: {instruction!r} -> {self.pointer.name}")
-        result = await self.pointer.point(
-            instruction,
-            frames=self.ring,
-            dispatch=dispatch,
-            should_stop=lambda: self.killswitch.stopped or self.interrupted.is_set(),
-            stop_after_press=self.cfg.dry_run,
-        )
-        timing.dispatched_t = self.clock.now()
-        summary = result.summary()
-        self.print(f"  {summary}")
-        self.confirmed.append(f"{cmd.raw} ({summary})")
-        if result.status not in ("done", "pressed"):
-            self.feedback.append(f"{cmd.raw} ended: {result.status} {result.detail}".strip())
-        if result.status in ("error", "stopped"):
-            timing.extra["error"] = f"point_{result.status}"
-        self._log(
-            "point",
-            instruction=instruction,
-            status=result.status,
-            detail=result.detail,
-            steps=result.steps,
-            step_ms=[round(v, 1) for v in result.step_ms],
-            inference_ms=[round(v, 1) for v in result.inference_ms],
-            setup_ms=round(result.setup_ms, 1),
-            first_press_ms=result.first_press_ms,
-            lines=result.lines,
-        )
-        self.last_point = result
-        self._finish_timing(timing)
-
-    def _report(self, cmd: Command, events: list[OSEvent], verdict: Verdict, timing: ActionTiming) -> None:
+    def _report(self, cmd: Command, events: list[Any], verdict: Verdict, timing: ActionTiming) -> None:
         gate = verdict.action
         if verdict.risk is not None:
             gate += f" risk={verdict.risk:.2f} ({verdict.backend}, {verdict.decision_ms:.0f} ms)"
@@ -1822,15 +1241,6 @@ class Brain:
         except Exception as exc:
             self.feedback.append(f"inspect failed: {exc}")
             return
-        if self.ax_chain and frame.display is not None:
-            # The right and bottom edges are exclusive. Mapping uses pixel centers.
-            gx, gy = Mapping.for_frame(frame).to_global((left + right - 1) / 2, (top + bottom - 1) / 2)
-            try:
-                chain = self.ax_chain(gx, gy)
-            except Exception:
-                chain = []
-            if chain:
-                self.feedback.append(f"AX at inspect {box} center: " + " < ".join(e.label() for e in chain[:3]))
 
     # -------------------------------------------------------------- app watch
     async def _watch_app_response(self, timing: ActionTiming) -> None:
@@ -1858,9 +1268,17 @@ class Brain:
         deadline = self.clock.now() + self.cfg.frames_held_max_s
         while self.frames_held and (held := self.frames_held()) is not None:
             reason, since = held
-            if self.clock.now() >= deadline or self.killswitch.stopped:
+            remaining = deadline - self.clock.now()
+            if remaining <= 0 or self.killswitch.stopped:
                 return reason
-            await asyncio.sleep(0.1)
+            if self.frames_released is not None:
+                try:
+                    async with asyncio.timeout(min(remaining, 0.2)):
+                        await self.frames_released.wait()
+                except TimeoutError:
+                    pass
+            else:
+                await asyncio.sleep(min(remaining, 0.1))
         # A clear just before the deadline still gets a fair wait. A session
         # knows which generation a frame belongs to, even across clock ties
         # or a restarted capture sequence; other callers keep the time check.
@@ -1917,12 +1335,6 @@ class Brain:
                 f"Use image {len(view_frames)} for screen coordinates. "
                 f"Zooms from the previous turn use pixel bounds (left, top, right, bottom). {zooms}."
             )
-        cursor_px = self._cursor_px(frame)
-        if cursor_px is not None and scaled_view:
-            cursor_px = (
-                round(cursor_px[0] * view.width / max(1, frame.width)),
-                round(cursor_px[1] * view.height / max(1, frame.height)),
-            )
         element_scale = (
             (view.width / max(1, table.width), view.height / max(1, table.height))
             if table and scaled_view
@@ -1940,13 +1352,11 @@ class Brain:
             tasks_summary=self.tasks.summary(),
             notes=self.tasks.notes(a.id) if a and a.status != "done" else [],
             transcript=self.transcript,
-            cursor_px=cursor_px,
             hints=self.hints,
             dry_run=self.cfg.dry_run,
             space=self.space,
             elements=table.lines(self.space, scale=element_scale) if table else None,
             elements_truncated=bool(table and table.truncated),
-            guide=self.cfg.guide,
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
         )
         context = build_context(**parts)
@@ -1956,91 +1366,16 @@ class Brain:
         )
         prompt = system_prompt(
             self.space,
-            pointer=self.pointer is not None and not self.cfg.guide,
             elements=bool(table),
-            guide=self.cfg.guide,
-            platform=self.cfg.platform,
             language=self.cfg.language,
-            app_client=self.cfg.app_client,
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
+            background=self.cfg.background and not self.cfg.dry_run,
         )
         images = list(view_frames) + extra_images
         messages = [Message("system", prompt), Message("user", context)]
         signature = (turn, tuple(id(f) for f in frames), tuple(id(f) for f in extra_images), prompt, context)
         return _PlannerRequest(context, logged, images, prompt, messages, signature)
-
-    def _can_speculate(self, next_turn: int, *, after_settle: bool = False) -> bool:
-        """Whether to start a speculative next-turn request before this turn's
-        next iteration. Only after a mutating action, within the run's budget,
-        and only with a provider that supports it."""
-        return (
-            self.cfg.speculate
-            and self._speculate_calls < self.cfg.speculate_max_calls
-            and next_turn <= self.cfg.max_turns
-            and not self.cfg.dry_run
-            and not self.cfg.guide
-            and getattr(self.provider, "supports_speculation", False) is True
-            and self._prefetch is None
-            and self._turn_mutated
-            and (after_settle or self._last_mutating_cmd is not None)
-            and not self.killswitch.stopped
-            and not self.interrupted.is_set()
-            and not self._frames_held_now()
-            and self.ring.newest() is not None
-        )
-
-    async def _start_prefetch(self, next_turn: int, *, after_settle: bool = False) -> None:
-        """Start the next planner request on the current newest frame while
-        the current action's screen reaction is being awaited. It is adopted
-        by the next turn only when the exact prompt, frames and images match;
-        otherwise it is closed unused (its prompt tokens are still billed)."""
-        try:
-            if not self._can_speculate(next_turn, after_settle=after_settle):
-                return
-            frames = self.ring.latest(self.cfg.frames_per_turn)
-            if not frames:
-                return
-            frame = frames[-1]
-            view_frames = await asyncio.to_thread(self._planner_frames, frames)
-            view = view_frames[-1]
-            feedback, extra_images = list(self.feedback), list(self.extra_images)
-            table = self.elements.for_frame(frame.width, frame.height) if self.elements else None
-            req = self._planner_request(
-                turn=next_turn,
-                frames=frames,
-                view_frames=view_frames,
-                frame=frame,
-                view=view,
-                table=table,
-                feedback=feedback,
-                extra_images=extra_images,
-            )
-            # If the screen already changed while the view was built, settle
-            # will return at once: the next turn will use a newer frame and
-            # this request would be discarded anyway. Do not start it.
-            if (
-                self.ring.newest() is not frame
-                or self.killswitch.stopped
-                or self.interrupted.is_set()
-                or self._prefetch is not None
-                or feedback != list(self.feedback)
-                or extra_images != list(self.extra_images)
-            ):
-                return
-            self._speculate_calls += 1
-            stream = self.provider.stream(req.messages, images=req.images, max_tokens=self.cfg.max_tokens)
-            self._prefetch = _Prefetch(req.signature, stream)
-            self._log("prefetch_start", turn=next_turn, frame_seq=frame.seq)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            self._log("prefetch_start", turn=next_turn, error=error_text(exc, limit=300))
-
-    async def _drop_prefetch(self) -> None:
-        prefetch, self._prefetch = self._prefetch, None
-        if prefetch is not None:
-            await prefetch.aclose()
 
     async def _turn(self, turn: int) -> tuple[int, bool]:
         """Run one planner turn. Returns (#commands, stopped_early)."""
@@ -2130,19 +1465,9 @@ class Brain:
         disp_task = asyncio.create_task(dispatcher())
         replan_task = None
         replan = self.cfg.replan_check if self.cfg.replan_check is not None else not self.cfg.dry_run
-        if replan and not self.cfg.guide:
+        if replan:
             replan_task = asyncio.create_task(self._replan_watch(request_t))
-        prefetch, self._prefetch = self._prefetch, None
-        if prefetch is not None:
-            if prefetch.signature == req.signature:
-                stream = prefetch
-                self._log("prefetch", turn=turn, result="used")
-            else:
-                await prefetch.aclose()
-                self._log("prefetch", turn=turn, result="discarded")
-                stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
-        else:
-            stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
+        stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
         line_start: float | None = None
         stopped = False
         text_parts: list[str] = []
@@ -2414,7 +1739,7 @@ class Brain:
             # A refused line is never recorded as an action, so a planner that
             # keeps writing one (`press win+r` in Background mode) used to burn
             # every turn and end as max_turns with nothing sent (public #1226).
-            if self._refused_turn and not self.cfg.guide:
+            if self._refused_turn:
                 self._refused_streak += 1
                 if self._refused_streak >= REFUSED_TURNS_LIMIT:
                     result.status = "stuck"
@@ -2448,13 +1773,18 @@ class Brain:
         checked_seq = 0
         base = self.ring.newest()  # what the planner was shown
         while True:
-            await asyncio.sleep(0.1)
-            f = self.ring.newest()
-            if f is None or not f.changed or f.t <= request_t or f.seq <= checked_seq:
+            f = await self.ring.wait_for(
+                lambda fr, seq=checked_seq: fr.changed and fr.t > request_t and fr.seq > seq,
+                timeout=30.0,
+            )
+            if f is None:
                 continue
+            latest = self.ring.newest()
+            if latest is not None and latest.changed and latest.t > request_t and latest.seq > checked_seq:
+                f = latest
+            checked_seq = f.seq
             if self._last_dispatch_t is not None and f.t - self._last_dispatch_t < 1.0:
                 continue
-            checked_seq = f.seq
             if self._small_change(f, base):
                 continue  # a caret, a counter, the pointer: not a stale plan
             if self._already_changing(f) and await self._same_elements(f, base):
@@ -2733,13 +2063,11 @@ class Brain:
                 if released:
                     self.print(f"released held input: {' '.join(e.describe() for e in released)}")
                 raise
-            finally:
-                await self._drop_prefetch()
 
     def acting(self):
         """The acting lock when this brain posts real input (not Dry-run or
         Guide); AgentActing when another run holds it."""
-        return acting() if not self.cfg.dry_run and not self.cfg.guide else nullcontext()
+        return acting() if not self.cfg.dry_run else nullcontext()
 
     async def _run(self, task: str) -> RunResult:
         self.task = task
@@ -2760,8 +2088,6 @@ class Brain:
                 "error",
                 error="no frames captured (Screen Recording permission? The Mac app also holds frames while Accessibility is off or a focused password field cannot be hidden)",
             )
-        utterance = self.transcript[-1] if self.transcript else task
-        await self.ground_target(utterance, self.ring.newest() or first)
         result = RunResult("max_turns")
         turn = 0
         reread = False  # this turn was already planned again after an unreadable reply (#1060)
@@ -2891,15 +2217,7 @@ class Brain:
             if self.killswitch.stopped:  # also when a line stopped it after the stream ended
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
                 break
-            if self.cfg.guide and self._showed and (self._done_summary is not None or not self._inspected):
-                # Answered (or nothing more to look at): the user acts next.
-                # Nothing changed on screen, so there is nothing to verify.
-                # A turn whose lines were all refused gets another turn, with
-                # the refusals as feedback.
-                result.status = "done"
-                result.summary = self._done_summary or " ".join(self.said[-2:]) or "answered"
-                break
-            drew_only = not self.cfg.guide and not self._refused_turn and self._drew_only()
+            drew_only = not self._refused_turn and self._drew_only()
             if drew_only and (self._done_summary is not None or self._draw_only_turns >= 1):
                 # Drawings change nothing in the app, so there is nothing to
                 # verify, and another turn only draws more: one "draw
@@ -2989,10 +2307,7 @@ class Brain:
                 # Let the screen react before starting speculative prefill, so a
                 # prefill is not systematically built on a stale pre-settle frame
                 # and discarded (double-billed).
-                had_mutation = self._turn_mutated and self._last_mutating_cmd is not None
                 await self._settle()
-                if had_mutation and self._can_speculate(turn + 1, after_settle=True):
-                    await self._start_prefetch(turn + 1, after_settle=True)
             if self._after_repeat(changes0, result):
                 break
         result.turns = turn
@@ -3017,18 +2332,3 @@ class Brain:
             error=result.error,
         )
         return result
-
-
-def timing_table(timings: list[ActionTiming]) -> str:
-    cols = ["observation", "transport", "inference", "line", "dispatch", "app_response", "feedback", "total"]
-    short = ["obs", "net", "inf", "line", "disp", "app", "fb", "total"]
-    head = pad("#", 5, ">") + "  " + pad("command", 34) + "".join(pad(s, 7, ">") for s in short)
-    rows = [head, "-" * len(head)]
-    for t in timings:
-        c = t.clocks()
-        cells = "".join(pad("-" if c[k] is None else f"{c[k]:.0f}", 7, ">") for k in cols)
-        # By columns, not characters: a CJK command is twice as wide as it is
-        # long, and cutting it by length pushes every number out of its column.
-        cmd = pad(truncate(t.command, 34), 34)
-        rows.append(pad(f"{t.turn}.{t.index}", 5) + "  " + cmd + cells)
-    return "\n".join(rows)

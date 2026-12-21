@@ -6,12 +6,10 @@ import asyncio
 
 from freefall.brain.prompt import system_prompt
 from freefall.commands import parse_line
-from freefall.decide.fake import FakeDecider
+from decide_stub import FakeDecider
 from freefall.elements import parse_table
 from freefall.live.resolve import match_ax
 from freefall.safety.gate import SafetyGate
-
-from brain_host import as_brain_host
 
 
 def _table(elements):
@@ -62,8 +60,8 @@ def test_a_better_match_behind_still_wins_over_a_weaker_one_on_top():
 
 
 def test_the_prompts_say_what_is_on_top_comes_first():
-    assert "(in open menu)" in system_prompt("pixels", elements=True)
-    assert "(in open popover)" in system_prompt("pixels", elements=True, guide=True)
+    prompt = system_prompt("pixels", elements=True)
+    assert "in open menu/popover/sheet/dialog" in prompt
 
 
 # A popover in a "Delete account?" dialog window: the client seeds its walk
@@ -75,7 +73,6 @@ RISKY = "Delete account? This cannot be undone."
 def _verdict(monkeypatch, **extra):
     el = {"n": 1, "role": "AXButton", "title": "OK", "layer": "popover", "x": 300, "y": 400, "w": 80, "h": 20, **extra}
     t = _table([el])
-    as_brain_host(monkeypatch, "macos")
 
     async def go():
         gate = SafetyGate(FakeDecider({"risk": 0}), platform="macos")

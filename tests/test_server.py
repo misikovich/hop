@@ -7,14 +7,11 @@ from io import BytesIO
 
 import pytest
 from PIL import Image
-from mcp.shared.memory import create_connected_server_and_client_session
 
-from brain_host import as_brain_host
 from ws_test_server import APP_OWNER_TOKEN, owner_fields, socket_dir, ws_connection
 
 from freefall.config import Config
-from freefall.mcp import build
-from freefall.decide.fake import FakeDecider
+from decide_stub import FakeDecider
 from freefall.providers.fake import FakeProvider
 from freefall.server import Hub
 from freefall.server.session import HEADER, Session
@@ -138,14 +135,13 @@ def test_nack_stops_pending_and_requires_fresh_frame():
 
 
 def test_held_modifier_runs_without_confirmation_but_delete_asks(monkeypatch):
-    as_brain_host(monkeypatch, "macos")
 
     async def run():
         async with client("background") as (ws, s):
             # Holding keys is not irreversible: no prompt (a prompt would
             # stall here until the 3 s timeout).
             lines = ["hold cmd", "press t", "release cmd"]  # cmd+t: cmd+q would ask (it quits)
-            work = asyncio.create_task(s.call("act", lines=lines))
+            work = asyncio.create_task(s.live_act(lines))
             for line in lines:
                 command = (await until(ws, "computer.commands"))["cmds"][0]
                 assert command["line"] == line
@@ -153,7 +149,7 @@ def test_held_modifier_runs_without_confirmation_but_delete_asks(monkeypatch):
             assert all("denied" not in r for r in await work)
             assert not s.held
             # Deleting still asks, and a no is a no.
-            work = asyncio.create_task(s.call("act", lines=[DELETE]))
+            work = asyncio.create_task(s.live_act([DELETE]))
             q = await until(ws, "confirm.request")
             await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=False)
             assert "denied" in (await work)[-1]
@@ -165,49 +161,11 @@ def test_confirmations_off_never_asks():
     async def run():
         async with client("background", confirmations=False) as (ws, s):
             assert s.confirmations is False and s.capture_mode == "screen"
-            work = asyncio.create_task(s.call("act", lines=[DELETE]))
+            work = asyncio.create_task(s.live_act([DELETE]))
             command = (await until(ws, "computer.commands"))["cmds"][0]
             assert command["line"] == DELETE
             await ack(ws, command)
             assert (await work) == [f"{DELETE} (ok)"]
-
-    asyncio.run(run())
-
-
-def test_consent_confirmation_and_revocation(monkeypatch):
-    as_brain_host(monkeypatch, "macos")
-
-    async def run():
-        async with client() as (ws, s):
-            with pytest.raises(ValueError):
-                await s.call("set_mode", mode="drive")
-            await send(ws, "client.state", drive_consent=True)
-            await send(ws, "bad")
-            await until(ws, "error")
-            await s.call("set_mode", mode="drive")
-            work = asyncio.create_task(s.call("act", lines=[DELETE]))
-            q = await until(ws, "confirm.request")
-            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=False)
-            assert "denied" in (await work)[0]
-            work = asyncio.create_task(s.call("act", lines=[DELETE]))
-            await until(ws, "confirm.request")
-            await send(ws, "client.state", drive_consent=False)
-            with pytest.raises(ValueError):
-                await work
-            await until(ws, "computer.label.updated", label="Paused")
-            assert not s.pending
-
-    asyncio.run(run())
-
-
-def test_drive_consent_omitted_from_planner_hints():
-    async def run():
-        async with client() as (ws, s):
-            await send(ws, "client.state", drive_consent=False, frontmost_app="Notes")
-            await asyncio.sleep(0.05)
-            hints = "\n".join(s.brain(planning=False).hints)
-            assert "drive_consent" not in hints
-            assert "Notes" in hints
 
     asyncio.run(run())
 
@@ -282,7 +240,6 @@ def test_region_freshness():
 
 
 def test_brain_rejects_browser_origins_and_bad_handshakes(monkeypatch):
-    from pathlib import Path
     from websockets.asyncio.client import connect
     from websockets.asyncio.server import serve as listen
     from websockets.exceptions import InvalidStatus, ConnectionClosedError
@@ -298,7 +255,6 @@ def test_brain_rejects_browser_origins_and_bad_handshakes(monkeypatch):
                 yield listener
 
         monkeypatch.setattr(server, "listen", capture_port)
-        monkeypatch.setattr(server, "socket_path", lambda port: Path(directory) / "test.sock")
         task = asyncio.create_task(server.serve("127.0.0.1", 0, Config()))
         try:
             uri = f"ws://127.0.0.1:{await asyncio.wait_for(ready, 5)}/v1/session"
@@ -315,145 +271,11 @@ def test_brain_rejects_browser_origins_and_bad_handshakes(monkeypatch):
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
-    with socket_dir() as directory:
+    with socket_dir():
         asyncio.run(run())
 
 
-def test_http_auth(monkeypatch):
-    import httpx
-    import secrets
-
-    monkeypatch.delenv("FREEFALL_MCP_TOKEN", raising=False)
-    with pytest.raises(ValueError, match="FREEFALL_MCP_TOKEN"):
-        build(http=True).streamable_http_app()
-    token = secrets.token_hex(32)
-    monkeypatch.setenv("FREEFALL_MCP_TOKEN", token)
-
-    async def run():
-        app = build(http=True).streamable_http_app()
-        async with (
-            app.router.lifespan_context(app),
-            httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8766") as c,
-        ):
-            auth = ("Authorization", "Bearer " + token)
-            for headers in ([], [("Authorization", "Bearer wrong")], [auth, auth]):
-                assert (await c.post("/mcp", headers=headers)).status_code == 401
-            response = await c.post(
-                "/mcp",
-                headers=[auth, ("Accept", "application/json, text/event-stream")],
-                json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
-            )
-            assert response.status_code == 200 and "freefall_observe" in response.text
-
-    asyncio.run(run())
-
-
-def test_sdk_tools():
-    async def run():
-        async with (
-            client() as (ws, s),
-            create_connected_server_and_client_session(build(s)) as c,
-        ):
-            tools = (await c.list_tools()).tools
-            assert len(tools) == 9 and all(t.description and t.inputSchema for t in tools)
-            assert (await c.call_tool("freefall_observe", {})).content[1].mimeType == "image/jpeg"
-            assert (await c.call_tool("freefall_set_mode", {"mode": "drive"})).isError
-            q = dict(name="ok", kind="predicate", instructions="Ready?")
-            assert "probability" in (await c.call_tool("freefall_decide", {"questions": [q]})).content[0].text
-            assert "denied" in (await c.call_tool("freefall_act", {"lines": ['type "sudo test"']})).content[0].text
-            assert (await c.call_tool("freefall_act", {"lines": ["click 500 500"]})).isError
-            result = await c.call_tool("freefall_run_task", {"text": "hello"})
-            key = json.loads(result.content[0].text)["task_id"]
-            await until(ws, "computer.commands")
-            assert not (await c.call_tool("freefall_stop", {})).isError
-            assert "stopped" in (await c.call_tool("freefall_task_status", {"id": key})).content[0].text
-            assert "hello" in (await c.call_tool("freefall_tasks", {})).content[0].text
-
-    asyncio.run(run())
-
-
-def test_local_observe_uses_capture_settings(monkeypatch):
-    from base64 import b64decode
-
-    from freefall.capture.capturer import Capturer
-    from freefall.capture.gate import downscale
-    from freefall.types import DisplayGeometry
-
-    screen = Image.new("RGB", (128, 96), "white")
-    display = DisplayGeometry(1, 0, 0, 128, 96, 1)
-
-    class Backend:
-        name = "synthetic"
-
-        def grab(self, display, max_edge):
-            return downscale(screen, max_edge)
-
-    def capture_one(self):
-        self.capture_once()
-        return self
-
-    monkeypatch.setattr("freefall.capture.displays.pick_display", lambda _: display)
-    monkeypatch.setattr("freefall.capture.backends.make_backend", lambda *_: Backend())
-    monkeypatch.setattr(Capturer, "start", capture_one)
-
-    async def run():
-        cfg = Config(
-            fps=1.0,
-            max_edge=64,
-            jpeg_quality=50,
-            change_threshold=4.0,
-            heartbeat_s=5.0,
-        )
-        session = Session(cfg)
-        async with create_connected_server_and_client_session(build(session)) as client:
-            result = await client.call_tool("freefall_observe", {})
-            assert not result.isError
-            assert session.capture is not None
-            assert session.capture.fps == cfg.fps
-            assert session.capture.jpeg_quality == cfg.jpeg_quality
-            assert session.capture.gate.threshold == cfg.change_threshold
-            assert session.capture.gate.heartbeat_s == cfg.heartbeat_s
-        assert session.capture is None
-        with Image.open(BytesIO(b64decode(result.content[1].data))) as image:
-            assert image.size == (64, 48)
-
-    asyncio.run(run())
-
-
-def test_fallback_starts_capture_and_simulates(monkeypatch, tmp_path):
-    from freefall.mcp import Bridge
-    from freefall.capture.capturer import Capturer
-    from freefall.types import DisplayGeometry, Frame
-
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr("freefall.mcp.socket_path", lambda _: "unused")
-    monkeypatch.setattr("freefall.mcp.load_config", lambda: Config(provider="fake", decider="fake"))
-    display = DisplayGeometry(1, 0, 0, 128, 96, 1)
-    monkeypatch.setattr("freefall.capture.displays.pick_display", lambda _: display)
-    monkeypatch.setattr("freefall.capture.backends.make_backend", lambda *_: None)
-
-    def fake_start(self):
-        self.ring.push(Frame(frame()[13:], 128, 96, 0, display=display))
-        return self
-
-    monkeypatch.setattr(Capturer, "start", fake_start)
-
-    async def run():
-        bridge = Bridge()
-        try:
-            assert (await bridge.call("observe"))["mode"] == "dry-run"
-            assert "simulated" in (await bridge.call("act", lines=["click 2 3"]))[0]
-            for mode in ("background", "drive"):
-                with pytest.raises(ValueError):
-                    await bridge.call("set_mode", mode=mode)
-        finally:
-            await bridge.close()
-
-    asyncio.run(run())
-
-
 def test_confirmation_approval_and_task_events(monkeypatch):
-    as_brain_host(monkeypatch, "macos")
     # A background task needs a non-scripted planner (fake: runs in dry-run only),
     # so stand one in under a real-looking spec.
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: FakeProvider())
@@ -464,7 +286,7 @@ def test_confirmation_approval_and_task_events(monkeypatch):
     async def run():
         async with client("background") as (ws, s):
             s.cfg.provider = "openrouter:test/planner"
-            work = asyncio.create_task(s.call("act", lines=[DELETE]))
+            work = asyncio.create_task(s.live_act([DELETE]))
             q = await until(ws, "confirm.request")
             await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=True)
             c = (await until(ws, "computer.commands"))["cmds"][0]
@@ -508,7 +330,7 @@ def test_malformed_media_does_not_end_session():
 def test_inspect_overlay_and_say():
     async def run():
         async with client() as (ws, s):
-            result = asyncio.create_task(s.call("act", lines=["inspect 1 2 30 40", 'say "look"']))
+            result = asyncio.create_task(s.live_act(["inspect 1 2 30 40", 'say "look"']))
             ink = await until(ws, "ink.draw", shape="rect")
             assert ink["params"]["w"] == 30
             await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
@@ -524,7 +346,6 @@ def test_port_probes_do_not_log_handshake_tracebacks(monkeypatch):
     clients send Connection: close. Neither is worth a traceback in
     brain.log. A malformed request still is."""
     import logging
-    from pathlib import Path
     from websockets.asyncio.server import serve as listen
     from freefall import server
 
@@ -548,7 +369,6 @@ def test_port_probes_do_not_log_handshake_tracebacks(monkeypatch):
                 yield listener
 
         monkeypatch.setattr(server, "listen", capture_port)
-        monkeypatch.setattr(server, "socket_path", lambda port: Path(directory) / "test.sock")
         task = asyncio.create_task(server.serve("127.0.0.1", 0, Config()))
         try:
             port = await asyncio.wait_for(ready, 5)
@@ -578,7 +398,7 @@ def test_port_probes_do_not_log_handshake_tracebacks(monkeypatch):
             await asyncio.gather(task, return_exceptions=True)
 
     try:
-        with socket_dir() as directory:
+        with socket_dir():
             asyncio.run(run())
     finally:
         log.removeHandler(handler)

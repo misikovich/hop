@@ -290,7 +290,7 @@ struct SettingsView: View {
                 .onChange(of: keyAccount) { _, _ in
                     keyDraft = KeychainDraft()
                 }
-                if KeychainStore.has(account: keyAccount) && !keyDraft.replacing {
+                if state.keyIsSaved(keyAccount) && !keyDraft.replacing {
                     LabeledContent("Saved in Keychain") {
                         Button("Replace") { keyDraft.beginReplacement() }
                     }
@@ -487,7 +487,7 @@ struct SettingsView: View {
                         .accessibilityHint("Speaks one sample line in the chosen voice. No microphone needed.")
                 }
                 .disabled(!state.voiceOn)
-                if state.voiceEngine == .openai && !KeychainStore.has(account: "OPENAI_API_KEY") {
+                if state.voiceEngine == .openai && !state.keyIsSaved("OPENAI_API_KEY") {
                     Text("Needs an OpenAI key in Models. Until then it speaks on this Mac")
                         .font(T.callout).foregroundStyle(P.ink2)
                 }

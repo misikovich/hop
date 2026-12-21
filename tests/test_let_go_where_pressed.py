@@ -55,7 +55,7 @@ async def act(monkeypatch, lines, ack=lambda line, ran: True):
     async with client(decider="fake") as (ws, s):
         await send(ws, "ax.elements", **payload(REPORT, DELETE))
         await asyncio.sleep(0.05)
-        work = asyncio.create_task(s.call("act", lines=lines))
+        work = asyncio.create_task(s.live_act(lines))
         await _drive(ws, ran, work.done, ack)
         await work
     return ran

@@ -16,7 +16,6 @@ from freefall.providers.gemini import (
     default_thinking,
     output_budget,
 )
-from freefall.providers.gemini_computer_use import build_payload as cu_payload
 
 
 def budget(model: str, max_tokens: int = 600) -> int:
@@ -43,9 +42,3 @@ def test_models_that_do_not_think_keep_max_tokens():
 def test_budget_is_capped_and_never_below_max_tokens():
     assert output_budget(MAX_OUTPUT_CAP - 10, {"thinkingLevel": "low"}) == MAX_OUTPUT_CAP
     assert output_budget(MAX_OUTPUT_CAP + 100, None) == MAX_OUTPUT_CAP + 100
-
-
-def test_computer_use_gets_the_same_room():
-    msgs = [Message("user", "go")]
-    assert cu_payload(msgs, [], max_tokens=800, thinking_level="low")["generationConfig"]["maxOutputTokens"] == 2848
-    assert cu_payload(msgs, [], max_tokens=800, thinking_level="minimal")["generationConfig"]["maxOutputTokens"] == 800

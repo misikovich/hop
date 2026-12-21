@@ -328,4 +328,11 @@ import Testing
         }
         #expect(answered == .secure(Self.secureField))
     }
+
+    @Test func restoreManualAccessibilityBumpsEpochAndClearsWithoutDeadlock() {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("hop-manual-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        SecureFieldMask.restoreManualAccessibility()
+        SecureFieldMask.restoreManualAccessibility()
+    }
 }

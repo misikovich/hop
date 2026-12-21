@@ -6,9 +6,8 @@ import asyncio
 
 from freefall.brain.loop import global_shortcut, same_app
 from freefall.commands import parse_line
-from freefall.decide.fake import FakeDecider
+from decide_stub import FakeDecider
 
-from brain_host import as_brain_host
 from test_brain import make
 
 
@@ -20,41 +19,15 @@ def press(keys):
     return parse_line(f"press {keys}", width=100, height=100)
 
 
-def test_global_shortcuts_are_recognised_per_platform():
+def test_global_shortcuts_are_recognised_on_macos():
     for keys in ("cmd+space", "cmd+tab", "cmd+shift+tab", "option+cmd+space"):
         assert global_shortcut(press(keys), "macos"), keys
     for keys in ("cmd+l", "space", "ctrl+space"):  # ctrl+space: an editor's completion
         assert not global_shortcut(press(keys), "macos"), keys
-    for keys in ("win", "win+s", "win+r", "alt+tab", "alt+shift+tab", "ctrl+esc"):
-        assert global_shortcut(press(keys), "windows"), keys
-    for keys in ("ctrl+l", "alt+f4", "ctrl+space"):
-        assert not global_shortcut(press(keys), "windows"), keys
-    for keys in ("super", "super+space", "alt+tab", "alt+f2"):
-        assert global_shortcut(press(keys), "linux"), keys
-    assert not global_shortcut(press("ctrl+t"), "linux")
     assert not global_shortcut(parse_line('type "cmd+space"', width=100, height=100), "macos")
 
 
-def test_background_refusal_on_windows_does_not_suggest_open(monkeypatch):
-    as_brain_host(monkeypatch, "windows")
-    scripts = ['press alt+tab\ndone "switched"\n', 'click 10 10\ndone "ok"\n']
-    brain, provider, backend, _ = make(
-        scripts,
-        background=True,
-        platform="windows",
-        app_client=True,
-        app_response_timeout_s=0.05,
-        early_done_threshold=None,
-    )
-    brain.cfg.dry_run = False
-    asyncio.run(brain.run("switch to Notepad"))
-    ctx2 = provider.calls[1]["messages"][1].content
-    refusal = next(line for line in ctx2.splitlines() if "refused: in Background mode" in line)
-    assert "open" not in refusal.split("refused:")[1]
-
-
 def test_background_refuses_spotlight_and_skips_the_rest_of_the_turn(monkeypatch):
-    as_brain_host(monkeypatch, "macos")
     scripts = [
         'press cmd+space\ntype "Google Chrome"\npress return\ndone "Opened Google Chrome."\n',
         'open "Google Chrome"\ndone "Opened Google Chrome."\n',
@@ -109,7 +82,6 @@ def test_done_after_open_is_refused_while_another_app_is_in_front():
 
 
 def test_background_done_after_open_is_not_checked_against_the_front_app(monkeypatch):
-    as_brain_host(monkeypatch, "macos")
     # Background opens the app without bringing it forward: the user's own app
     # stays in front, and that must not fail the task or keep it acting.
     decider = FakeDecider({"risk": 0, "step_done": 0.95})

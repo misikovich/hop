@@ -21,6 +21,7 @@ import importlib.metadata
 import math
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -211,9 +212,7 @@ def models_root() -> Path:
     root = os.environ.get("FREEFALL_MODELS_DIR")
     if root:
         return Path(root).expanduser()
-    if sys.platform == "darwin":
-        return Path.home() / "Library/Application Support/Hop/models"
-    return Path.home() / ".freefall/models"
+    return Path.home() / "Library/Application Support/Hop/models"
 
 
 def model_dir(spec: str) -> Path:
@@ -222,7 +221,7 @@ def model_dir(spec: str) -> Path:
 
 def other_copies() -> list[Path]:
     """Model folders of another app that may hold the same files (Handy)."""
-    return [Path.home() / "Library/Application Support/com.pais.handy/models"] if sys.platform == "darwin" else []
+    return [Path.home() / "Library/Application Support/com.pais.handy/models"]
 
 
 def python_supported() -> bool:
@@ -357,10 +356,16 @@ def language(supported: tuple[str, ...]) -> str:
     wanted = [os.environ.get("FREEFALL_SPEECH_LANGUAGE", "")]
     if sys.platform == "darwin":
         try:
-            from Foundation import NSLocale
-
-            wanted += list(NSLocale.preferredLanguages())
-        except ImportError:
+            out = subprocess.run(
+                ["defaults", "read", "-g", "AppleLanguages"],
+                capture_output=True,
+                text=True,
+                timeout=1.0,
+                check=False,
+            )
+            if out.returncode == 0:
+                wanted += [ln.strip().strip('",') for ln in out.stdout.splitlines() if ln.strip() not in ("(", ")")]
+        except (OSError, subprocess.SubprocessError):
             pass
     wanted.append(os.environ.get("LANG", ""))
     for tag in wanted:

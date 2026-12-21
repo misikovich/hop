@@ -26,6 +26,8 @@ public struct CapturedFrame: Sendable {
     /// When ScreenCaptureKit captured the pixels (session clock, at most `ts`);
     /// nil when unknown, e.g. the gray placeholder frame.
     public var captured: Double?
+    /// Pre-encoded kind-4 binary wire frame, built on the capture queue.
+    public var wireFrame: Data?
 
     public var mapping: Mapping { Mapping(shotW: width, shotH: height, display: display) }
     public var meta: FrameMeta {
@@ -84,6 +86,7 @@ public class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     var stream: SCStream?
     let queue = DispatchQueue(label: "freefall.capture")
     var gate = FrameGate()
+    var gridBuf: [UInt8] = []
     /// The mask of the frame being emitted (set and cleared on the capture queue).
     var pendingMask: ChangeMask?
     var seq: UInt32 = 0
@@ -680,12 +683,13 @@ public class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         framesSeen += 1
         let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb)
         CVPixelBufferLockBaseAddress(pb, .readOnly)
-        let grid = CVPixelBufferGetBaseAddress(pb).map {
-            FrameGate.grid(bytes: $0, width: w, height: h, bytesPerRow: CVPixelBufferGetBytesPerRow(pb))
-        }
+        let ok = CVPixelBufferGetBaseAddress(pb).map {
+            gate.sampleGrid(bytes: $0, width: w, height: h, bytesPerRow: CVPixelBufferGetBytesPerRow(pb), into: &gridBuf)
+            return true
+        } ?? false
         CVPixelBufferUnlockBaseAddress(pb, .readOnly)
-        guard let grid else { return }
-        let changed = gate.feed(grid, width: w, height: h)
+        guard ok else { return }
+        let changed = gate.feed(gridBuf, width: w, height: h)
         if changed != nil || clock.now() - lastSent >= options.heartbeat {
             // An empty rect marks a heartbeat: same picture, nothing to re-check.
             pendingMask = changed == nil ? nil : gate.lastMask.flatMap {
@@ -795,14 +799,21 @@ public class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         var frame = CapturedFrame(jpeg: jpeg, seq: seq, ts: ts, width: width, height: height, display: area, changedRect: changed,
                                   cropped: area != fullDisplay, windows: windows, captured: captured)
         frame.changeMask = pendingMask
+        frame.wireFrame = MediaFrame.encodedScreen(ts: ts, seq: seq, jpeg: jpeg, meta: frame.meta)
         onFrame(frame)
     }
+
+    private static let srgb = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
     static func jpeg(_ pb: CVPixelBuffer, quality: Double, context: CIContext) -> Data? {
         jpeg(CIImage(cvPixelBuffer: pb), quality: quality, context: context)
     }
 
     static func jpeg(_ img: CIImage, quality: Double, context: CIContext) -> Data? {
+        if let data = context.jpegRepresentation(of: img, colorSpace: srgb,
+                                                 options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: quality]) {
+            return data
+        }
         guard let cg = context.createCGImage(img, from: img.extent) else { return nil }
         return jpeg(cg, quality: quality)
     }

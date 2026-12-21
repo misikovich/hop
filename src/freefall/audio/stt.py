@@ -23,6 +23,8 @@ means the service detects it.
 
 from __future__ import annotations
 
+import array
+import asyncio
 import base64
 import io
 import ipaddress
@@ -247,6 +249,48 @@ def loopback_url(url: str) -> str:
     return str(u).rstrip("/")
 
 
+def resample(pcm: bytes, src: int, dst: int) -> bytes:
+    """Linear resampling of mono PCM16, good enough for speech."""
+    if src == dst:
+        return pcm
+    s = array.array("h")
+    s.frombytes(pcm)
+    n = int(len(s) * dst / src)
+    if src > dst > 0 and src % dst == 0:
+        step = src // dst
+        return s[: n * step : step].tobytes()
+    out = array.array("h", [0]) * n
+    if 2 * src == 3 * dst:
+        out[::2] = s[:-1:3]
+        for i, a, b in zip(range(1, n, 2), s[1::3], s[2::3]):
+            out[i] = int((a + b) / 2)
+        return out.tobytes()
+    for i in range(n):
+        pos = i * src / dst
+        j = int(pos)
+        frac = pos - j
+        a = s[j] if j < len(s) else 0
+        b = s[j + 1] if j + 1 < len(s) else a
+        out[i] = int(a + (b - a) * frac)
+    return out.tobytes()
+
+
+def stt_failure_reason(exc: BaseException) -> str:
+    """A short reason for a failed transcription, never the provider's body."""
+    if isinstance(exc, httpx.TimeoutException):
+        return "timed out"
+    if isinstance(exc, httpx.ConnectError):
+        return "no server answered"
+    if isinstance(exc, httpx.TransportError):
+        return "network error"
+    text = str(exc)
+    if m := re.search(r"\bHTTP (\d{3})\b", text):
+        return f"HTTP {m.group(1)}"
+    if "no API key" in text:
+        return "no API key"
+    return type(exc).__name__
+
+
 class LocalWhisper(OpenAITranscription):
     """OpenAI-compatible transcription on a Whisper server bound to loopback.
 
@@ -257,27 +301,32 @@ class LocalWhisper(OpenAITranscription):
     def __init__(self, model: str, base_url: str, language: str = "", timeout_s: float = 60.0):
         super().__init__(model or LOCAL_DEFAULT_MODEL, None, loopback_url(base_url), LOCAL_VENDOR, language)
         self.timeout_s = timeout_s
+        self._pooled: tuple[asyncio.AbstractEventLoop, httpx.AsyncClient] | None = None
 
     @property
     def key_missing(self) -> bool:
         return False  # a Whisper server on this Mac takes no key
 
     def _client(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(
-            trust_env=False, follow_redirects=False, timeout=httpx.Timeout(self.timeout_s, connect=2.0)
-        )
+        loop = asyncio.get_running_loop()
+        if self._pooled is None or self._pooled[0] is not loop or self._pooled[1].is_closed:
+            c = httpx.AsyncClient(
+                trust_env=False,
+                follow_redirects=False,
+                timeout=httpx.Timeout(self.timeout_s, connect=2.0),
+                limits=httpx.Limits(keepalive_expiry=60.0),
+            )
+            self._pooled = (loop, c)
+        return self._pooled[1]
 
     async def transcribe(self, pcm: bytes, rate: int) -> str:
-        from .sources import resample
-
         t0 = time.perf_counter()
         data = self.form()
         self.last_request = data
         wav = pcm_to_wav(resample(pcm, rate, LOCAL_RATE), LOCAL_RATE)
         url = f"{self.base_url}/audio/transcriptions"
         try:
-            async with self._client() as c:
-                resp = await c.post(url, data=data, files={"file": ("audio.wav", wav, "audio/wav")})
+            resp = await self._client().post(url, data=data, files={"file": ("audio.wav", wav, "audio/wav")})
         except httpx.TransportError as exc:
             # The message is the whole hint the app's 40-character overlay
             # shows; brain.log gets the detail. Only the loopback host and

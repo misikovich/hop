@@ -17,12 +17,39 @@ public struct FrameGate {
     /// The cells the last reported change touched; nil for a first or
     /// unchanged frame.
     public private(set) var lastMask: [Bool]?
+    private var maskBuf: [Bool] = []
+    private var cachedWidth = 0
+    private var cachedXs: [Int] = []
 
     public init(threshold: Int = 6) { self.threshold = threshold }
 
     /// Pixel sampled at the center of a grid cell.
     private static func sample(_ cell: Int, size: Int, count: Int) -> Int {
         min(size - 1, (cell * size + size / 2) / count)
+    }
+
+    private mutating func xOffsets(width: Int) -> [Int] {
+        if cachedWidth != width || cachedXs.count != Self.cols {
+            cachedWidth = width
+            cachedXs = (0..<Self.cols).map { Self.sample($0, size: width, count: Self.cols) * 4 }
+        }
+        return cachedXs
+    }
+
+    /// Sample a luma grid from 32-bit BGRA (or RGBA) pixels, reusing `out` when sized.
+    public mutating func sampleGrid(bytes: UnsafeRawPointer, width: Int, height: Int, bytesPerRow: Int, into out: inout [UInt8]) {
+        let count = Self.cols * Self.rows
+        if out.count != count { out = [UInt8](repeating: 0, count: count) }
+        let p = bytes.assumingMemoryBound(to: UInt8.self)
+        let xs = xOffsets(width: width)
+        for r in 0..<Self.rows {
+            let row = p + Self.sample(r, size: height, count: Self.rows) * bytesPerRow
+            let base = r * Self.cols
+            for c in 0..<Self.cols {
+                let o = xs[c]
+                out[base + c] = UInt8((Int(row[o]) * 29 + Int(row[o + 1]) * 150 + Int(row[o + 2]) * 77) >> 8)
+            }
+        }
     }
 
     /// Sample a luma grid from 32-bit BGRA (or RGBA) pixels.
@@ -32,9 +59,10 @@ public struct FrameGate {
         let xs = (0..<cols).map { sample($0, size: width, count: cols) * 4 }
         for r in 0..<rows {
             let row = p + sample(r, size: height, count: rows) * bytesPerRow
+            let base = r * cols
             for c in 0..<cols {
                 let o = xs[c]
-                out[r * cols + c] = UInt8((Int(row[o]) * 29 + Int(row[o + 1]) * 150 + Int(row[o + 2]) * 77) >> 8)
+                out[base + c] = UInt8((Int(row[o]) * 29 + Int(row[o + 1]) * 150 + Int(row[o + 2]) * 77) >> 8)
             }
         }
         return out
@@ -48,7 +76,13 @@ public struct FrameGate {
             lastMask = nil
             return [0, 0, width, height]
         }
-        var mask = [Bool](repeating: false, count: grid.count)
+        // Release any previous snapshot so maskBuf can be cleared in place without COW copy.
+        lastMask = nil
+        if maskBuf.count != grid.count {
+            maskBuf = [Bool](repeating: false, count: grid.count)
+        } else {
+            maskBuf.withUnsafeMutableBufferPointer { $0.initialize(repeating: false) }
+        }
         var minC = Int.max, minR = Int.max, maxC = -1, maxR = -1
         func changed(_ i: Int) -> Bool { abs(Int(grid[i]) - Int(prev[i])) > threshold }
         // Only the first and last changed samples in a row can extend the bounds.
@@ -56,17 +90,17 @@ public struct FrameGate {
             let row = start..<min(start + Self.cols, grid.count)
             guard let left = row.first(where: changed), let right = row.last(where: changed) else { continue }
             // Bounds need only the endpoints. Stale-click checks also need the exact interior.
-            mask[left] = true
-            mask[right] = true
+            maskBuf[left] = true
+            maskBuf[right] = true
             if right > left + 1 {
-                for i in (left + 1)..<right where changed(i) { mask[i] = true }
+                for i in (left + 1)..<right where changed(i) { maskBuf[i] = true }
             }
             let r = start / Self.cols
             minC = min(minC, left - start); maxC = max(maxC, right - start)
             minR = min(minR, r); maxR = r
         }
         guard maxC >= 0 else { lastMask = nil; return nil }
-        lastMask = mask
+        lastMask = maskBuf
         // Keep the baseline until a change is reported so successive small
         // updates can accumulate instead of disappearing into heartbeats.
         last = grid

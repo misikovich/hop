@@ -212,7 +212,7 @@ private func watchState(_ mic: FakeMic) -> AppState {
     state.setLive(true)
     #expect(state.live && mic.starts == 1)
 
-    state.mode = .guide  // closes the session and reconnects; the brain fails
+    state.mode = .dryRun  // closes the session and reconnects; the brain fails
     #expect(!state.live && mic.stops == 1)
 
     now += 5

@@ -391,7 +391,9 @@ public final class BuddyModel: ObservableObject {
         } else {
             flight = Flight.plan(from: p.tip, to: destination, at: clock())
         }
-        pose = p
+        if p != pose || !isQuiescent {
+            pose = p
+        }
         flightRipples = false
     }
 
@@ -432,14 +434,14 @@ public final class BuddyModel: ObservableObject {
 
     var tracePath: (points: [CGPoint], start: Double, duration: Double)?
 
-    /// Async variant for the executor: returns once the cursor has landed.
-    public func flyAndLand(to target: CGPoint) async {
-        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
-            DispatchQueue.main.async { self.fly(to: target) { c.resume() } }
-        }
-    }
-
     public func clickRipple(at p: CGPoint) { ripple = (p, clock()) }
+
+    /// True when the companion has nothing to animate or display at 60 Hz.
+    public var isQuiescent: Bool {
+        state == .idle && bubble == nil && confirm == nil && ink.isEmpty && !previewing && activity == nil
+            && flight == nil && tracePath == nil && ripple == nil && pose.exitCloud == nil && pose.cloud == nil
+            && rawLevel <= 0.002 && micLevel <= 0.002 && holdUntil == nil
+    }
 
     // MARK: - Frame step
 
@@ -631,7 +633,9 @@ public final class BuddyModel: ObservableObject {
         } else {
             p.cameraEntry = 0
         }
-        pose = p
+        if p != pose || !isQuiescent {
+            pose = p
+        }
     }
 }
 

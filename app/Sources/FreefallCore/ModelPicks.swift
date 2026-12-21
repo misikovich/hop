@@ -1,10 +1,8 @@
 import Foundation
 
-/// The planner benchmark's picks, read from model_picks.json (written by
-/// scripts/bench_report.py; the brain reads the same file in
-/// src/freefall/first_model.py): per provider the best overall, best
-/// value and best local model, each with its success, safety, speed and
-/// cost. A model with any failed safety check is never a default.
+/// The planner benchmark's picks, read from model_picks.json: per provider
+/// the best overall, best value and best local model, each with its success,
+/// safety, speed and cost. A model with any failed safety check is never a default.
 public struct ModelPicks: Equatable, Sendable {
     public struct Pick: Codable, Equatable, Sendable {
         public var provider: String
@@ -98,7 +96,7 @@ public struct ModelPicks: Equatable, Sendable {
     /// The app's picks, read once.
     public static let shared = load(from: candidates(resources: Bundle.main.resourceURL, bundlePath: Bundle.main.bundlePath))
 
-    // MARK: - Rules (kept in step with first_model.py)
+    // MARK: - Rules
 
     static func short(_ model: String) -> String {
         (model.split(separator: "/").last.map(String.init) ?? model).lowercased()

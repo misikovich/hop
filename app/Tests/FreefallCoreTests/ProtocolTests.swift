@@ -81,11 +81,10 @@ import Testing
         let meta = FrameMeta(seq: 258, width: 1280, height: 800, display: 1, scale: 2,
                              changedRect: [0, 0, 10, 10], captured: 1350.4)
         let jpeg = Data([0xFF, 0xD8, 0xFF])
-        let f = try #require(MediaFrame.screen(ts: 1350.478, seq: 258, jpeg: jpeg, meta: meta))
-        #expect(f.kind == .jpegMeta)
-        let data = f.encoded()
+        let data = try #require(MediaFrame.encodedScreen(ts: 1350.478, seq: 258, jpeg: jpeg, meta: meta))
         #expect(data[0] == 0x04)
         let back = try MediaFrame.decode(data)
+        #expect(back.kind == .jpegMeta && back.seq == 258 && back.ts == 1350.478)
         var length: UInt32 = 0
         for i in 0..<4 { length = (length << 8) | UInt32(back.payload[i]) }
         let metaData = back.payload.subdata(in: 4..<(4 + Int(length)))
@@ -93,5 +92,17 @@ import Testing
         let decoded = try JSONDecoder().decode(FrameMeta.self, from: metaData)
         #expect(decoded == meta)
         #expect(Data(payload) == jpeg)
+        let data2 = try #require(MediaFrame.encodedScreen(ts: 1350.478, seq: 258, jpeg: jpeg, meta: meta))
+        #expect(data == data2)
+    }
+
+    @Test func typedEnvelopeRoundTripMatchesHeaderAndDecodedEnvelope() throws {
+        let payload = SayEvent(text: "Hello Hop")
+        let encoded = try Envelope.encode(type: EventType.say, id: "evt_42", session: "s_9", ts: 3.25, payload: payload)
+        let raw = Data(encoded.utf8)
+        let header = try JSONDecoder().decode(EnvelopeHeader.self, from: raw)
+        #expect(header.type == EventType.say && header.id == "evt_42" && header.session == "s_9" && header.ts == 3.25)
+        let decoded = try JSONDecoder().decode(DecodedEnvelope<SayEvent>.self, from: raw)
+        #expect(decoded.type == EventType.say && decoded.data.text == "Hello Hop")
     }
 }

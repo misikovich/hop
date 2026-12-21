@@ -34,13 +34,12 @@ def test_an_empty_data_directory_cannot_write_notes_here(tmp_path, monkeypatch, 
     assert not (tmp_path / "app-notes.json").exists()
 
 
-def test_an_empty_runs_directory_stops_before_session_setup(tmp_path, monkeypatch, capsys):
+def test_an_empty_runs_directory_stops_doctor(tmp_path, monkeypatch, capsys):
     cfg = tmp_path / "config.toml"
     cfg.write_text("", encoding="utf-8")
     monkeypatch.setenv("FREEFALL_RUNS_DIR", "")
-    monkeypatch.setattr(cli, "_run_async", lambda *_: pytest.fail("started a session"))
 
-    assert cli.main(["run", "--config", str(cfg), "--text", "test", "--dry-run"]) == 2
+    assert cli.main(["doctor", "--config", str(cfg)]) == 2
     assert "runs_dir" in capsys.readouterr().err
 
 

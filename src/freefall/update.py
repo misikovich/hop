@@ -55,12 +55,9 @@ MAX_REDIRECTS = 5
 GITHUB_HOSTS = frozenset(
     {"github.com", "api.github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"}
 )
-PLATFORMS = ("macos-arm64", "windows-x64", "linux-x86_64")
+PLATFORMS = ("macos-arm64",)
 KEYS_FILE = Path(__file__).with_name("update_keys.json")
 
-# End to end tests only (app/scripts/e2e_update.sh): a fake GitHub on this
-# machine. Honoured only for a loopback address, and only then is a test key
-# file read; the real feed always uses the keys shipped in this build.
 TEST_FEED_ENV = "FREEFALL_UPDATE_TEST_FEED"
 TEST_KEYS_ENV = "FREEFALL_UPDATE_TEST_KEYS"
 
@@ -71,8 +68,6 @@ SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 TOP_KEYS = {"schema", "version", "tag", "published", "notes_url", "assets"}
 ASSET_KEYS = {
     "macos-arm64": {"name", "sha256", "size", "team_id"},
-    "windows-x64": {"name", "sha256", "size", "publisher"},
-    "linux-x86_64": {"name", "sha256", "size"},
 }
 
 
@@ -241,10 +236,6 @@ def platform_id(system: str | None = None, machine: str | None = None) -> str:
     machine = (machine or platform.machine()).lower()
     if system == "darwin" and machine in ("arm64", "aarch64"):
         return "macos-arm64"
-    if system == "windows" and machine in ("amd64", "x86_64"):
-        return "windows-x64"
-    if system == "linux" and machine in ("x86_64", "amd64"):
-        return "linux-x86_64"
     return f"{system}-{machine}"
 
 
@@ -305,7 +296,6 @@ class Asset:
     sha256: str
     size: int
     team_id: str | None = None
-    publisher: str | None = None
 
 
 @dataclass
@@ -347,7 +337,7 @@ def parse_manifest(raw: bytes) -> Manifest:
             raise UpdateError(f"{bad} (sha256 of {name}).")
         if not isinstance(size, int) or isinstance(size, bool) or not 0 < size <= MAX_ASSET_BYTES:
             raise UpdateError(f"{bad} (size of {name}).")
-        extra = {k: a[k] for k in ("team_id", "publisher") if k in a}
+        extra = {"team_id": a["team_id"]} if "team_id" in a else {}
         for k, v in extra.items():
             if v is not None and not (isinstance(v, str) and 0 < len(v) <= 200):
                 raise UpdateError(f"{bad} ({k} of {name}).")
@@ -382,7 +372,6 @@ class Found:
                 "size": a.size,
                 "sha256": a.sha256,
                 "team_id": a.team_id,
-                "publisher": a.publisher,
             },
         }
 

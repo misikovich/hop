@@ -118,9 +118,9 @@ def test_speech_on_this_computer_is_kept(env, stt):
 
 def test_a_local_decider_is_kept_even_unnamed(env):
     cfg = load_config(overrides={"provider": "ollama:m"})
-    cfg.decider, cfg.named = "structured:ollama:m", frozenset()
+    cfg.decider, cfg.named = "local", frozenset()
     notes = egress.keep_local(cfg)
-    assert cfg.decider == "structured:ollama:m"
+    assert cfg.decider == "local"
     assert not any("safety check" in n for n in notes)
 
 
