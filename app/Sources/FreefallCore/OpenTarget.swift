@@ -18,6 +18,25 @@ public enum OpenTarget: Equatable, Sendable {
         case invalid = "open_invalid_url"
     }
 
+    private static let hex = Array("0123456789ABCDEF".utf8)
+
+    private static func percentEncodeNonASCII(_ text: String) -> String {
+        var out = String()
+        out.reserveCapacity(text.utf8.count)
+        for scalar in text.unicodeScalars {
+            if scalar.isASCII {
+                out.unicodeScalars.append(scalar)
+            } else {
+                for byte in String(scalar).utf8 {
+                    out.append("%")
+                    out.append(Character(UnicodeScalar(hex[Int(byte >> 4)])))
+                    out.append(Character(UnicodeScalar(hex[Int(byte & 0x0F)])))
+                }
+            }
+        }
+        return out
+    }
+
     /// A refused scheme never falls through to an application lookup.
     public static func linkURL(_ name: String) throws -> URL? {
         let text = name.trimmingCharacters(in: .whitespaces)
@@ -25,9 +44,10 @@ public enum OpenTarget: Equatable, Sendable {
         let scheme = text.prefix { $0 != ":" }.lowercased()
         guard ["http", "https", "mailto"].contains(scheme) else { throw LinkError.scheme }
         guard text.count <= 200, !text.contains("\\"),
+              text.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
               let decoded = text.removingPercentEncoding,
               decoded.rangeOfCharacter(from: .controlCharacters) == nil,
-              let url = URL(string: text, encodingInvalidCharacters: false),
+              let url = URL(string: percentEncodeNonASCII(text), encodingInvalidCharacters: false),
               let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
               parts.user == nil, parts.password == nil else { throw LinkError.invalid }
         if scheme == "mailto" {

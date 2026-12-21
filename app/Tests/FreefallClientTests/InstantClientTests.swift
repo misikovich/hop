@@ -125,6 +125,27 @@ import Testing
         #expect(opens.calls.isEmpty)
     }
 
+    @Test func nonASCIIQueryAndMailtoWorkWhileHomographsAndSpoofsFail() {
+        let opens = Opens()
+        let e = executor(.background, opens: opens)
+        let search = "https://www.google.com/search?q=Стас+Васильев+фото&tbm=isch"
+        let r1 = e.execute(.open(target: search), mapping: nil)
+        #expect(r1.ok, "\(r1.error ?? "")")
+        let r2 = e.execute(.open(target: "mailto:a@example.org?subject=Привет%20мир"), mapping: nil)
+        #expect(r2.ok, "\(r2.error ?? "")")
+        #expect(opens.calls.count == 2)
+        if case .link(let url, _) = opens.calls[0].0 {
+            #expect(url.absoluteString.contains("%D0%A1%D1%82%D0%B0%D1%81"))
+        } else {
+            Issue.record("expected link target for search URL")
+        }
+        for bad in ["https://аpple.com/login", "https://example.org/\u{202E}fdp.exe",
+                    "https://example.org/a\u{00A0}b", "https://example.org/a b"] {
+            #expect(e.execute(.open(target: bad), mapping: nil).error == "open_invalid_url", "\(bad)")
+        }
+        #expect(opens.calls.count == 2)
+    }
+
     /// Release-lead check (#134): only http, https and mailto reach the
     /// workspace. Anything that names another handler, a file or a script is
     /// refused here too, whatever the brain sent, in every acting mode.
