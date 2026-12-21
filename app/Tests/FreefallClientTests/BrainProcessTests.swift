@@ -38,12 +38,13 @@ import Testing
     }
 
     /// `ensure` calls back on the main queue; wait for it from any thread.
-    func ensure(_ b: BrainProcess, url: String, spec: String, keys: @escaping () -> [String: String]) -> BrainProcess.Outcome {
+    func ensure(_ b: BrainProcess, url: String, spec: String, arguments: [String] = [],
+                keys: @escaping () -> [String: String]) -> BrainProcess.Outcome {
         let lock = NSLock()
         var out: BrainProcess.Outcome?
-        b.ensure(brainURL: url, providerSpec: spec, keys: keys) { o in lock.withLock { out = o } }
-        let deadline = Date().addingTimeInterval(30)
-        while lock.withLock({ out }) == nil, Date() < deadline {
+        b.ensure(brainURL: url, providerSpec: spec, arguments: arguments, keys: keys) { o in lock.withLock { out = o } }
+        let deadline = DispatchTime.now() + .seconds(30)
+        while lock.withLock({ out }) == nil, DispatchTime.now() < deadline {
             if Thread.isMainThread { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) } else { Thread.sleep(forTimeInterval: 0.02) }
         }
         return lock.withLock { out } ?? .failed("timeout")
@@ -149,9 +150,9 @@ import Testing
         #expect(!BrainProcess.probe(host: "127.0.0.1", port: port), "nothing listens")
         let fd = foreignListener(port: port)
         defer { close(fd) }
-        let start = Date()
+        let deadline = DispatchTime.now() + 2.5
         #expect(!BrainProcess.probe(host: "127.0.0.1", port: port), "accepts TCP, never answers the WebSocket")
-        #expect(Date().timeIntervalSince(start) < 2.5, "the check is capped")
+        #expect(DispatchTime.now() < deadline, "the check is capped")
     }
 
     @Test func anotherProgramOnThePortIsNotUsedAndAllPortsTakenSaysSo() {
@@ -312,16 +313,7 @@ import Testing
         let port = freePort()
         let url = "ws://127.0.0.1:\(port)/v1/session"
         func go(_ v: BrainLaunch.Voice) -> BrainProcess.Outcome {
-            let lock = NSLock()
-            var out: BrainProcess.Outcome?
-            b.ensure(brainURL: url, providerSpec: "fake:demo", arguments: v.serveArguments, keys: { [:] }) { o in
-                lock.withLock { out = o }
-            }
-            let deadline = Date().addingTimeInterval(30)
-            while lock.withLock({ out }) == nil, Date() < deadline {
-                if Thread.isMainThread { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) } else { Thread.sleep(forTimeInterval: 0.02) }
-            }
-            return lock.withLock { out } ?? .failed("timeout")
+            ensure(b, url: url, spec: "fake:demo", arguments: v.serveArguments, keys: { [:] })
         }
         #expect(go(BrainLaunch.Voice(local: true, language: "es")) == .started, "log: \(b.logTail())")
         let first = try #require(b.process?.processIdentifier)
@@ -343,8 +335,8 @@ import Testing
         #expect(b.start(host: "127.0.0.1", port: port, providerSpec: "fake:demo", keys: [:]) == .started)
         let p = try #require(b.process)
         b.simulateAppExit()  // what a crash or force quit does to the pipe
-        let deadline = Date().addingTimeInterval(5)
-        while p.isRunning, Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+        let deadline = DispatchTime.now() + .seconds(5)
+        while p.isRunning, DispatchTime.now() < deadline { Thread.sleep(forTimeInterval: 0.05) }
         #expect(!p.isRunning, "an orphaned brain would keep stale keys and block the port")
         b.stop()
     }
