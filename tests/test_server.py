@@ -466,3 +466,35 @@ def test_session_create_rejects_malformed_displays(display):
             await session.close()
 
     asyncio.run(run())
+
+
+def test_reactivating_an_unknown_task_restores_mode_and_leaves_current_task_alone():
+    async def run():
+        async with client("background") as (_, s):
+            original = s.tasks.add("original", activate=True)
+            with pytest.raises(ValueError, match="unknown task"):
+                await s.start("missing", key=999, mode="dry-run")
+            assert s.mode == "background" and s.job is None
+            assert s.tasks.active() == original
+
+    asyncio.run(run())
+
+
+def test_direct_batch_is_validated_before_any_command_runs():
+    async def run():
+        async with client() as (_, s):
+            b = s.brain()
+            with pytest.raises(ValueError, match="invalid command batch"):
+                await b.raw(["click 10 10", "ordinary prose"])
+            assert not b.timings and not s.acted and s.serial == 0
+
+    asyncio.run(run())
+
+
+def test_pointer_rejects_nonnumeric_overflow_and_nonfinite_coordinates():
+    from freefall.server.session import _point
+
+    for invalid in (None, False, "1", float("inf"), float("nan"), 10**400):
+        assert _point({"x": invalid, "y": 1}) is None
+        assert _point({"x": 1, "y": invalid}) is None
+    assert _point({"x": -5, "y": 1.5}) == {"x": -5.0, "y": 1.5}

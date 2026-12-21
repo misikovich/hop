@@ -697,3 +697,69 @@ def test_routine_router_filters_to_eligible_routines(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     asyncio.run(run())
     assert decider.calls == []
+
+
+@pytest.mark.parametrize(
+    ("text", "url"),
+    [
+        ("Search YouTube for Jazz Live.", "https://www.youtube.com/results?search_query=Jazz+Live"),
+        ("Хоп, найди мне в YouTube Jazz Live.", "https://www.youtube.com/results?search_query=Jazz+Live"),
+        ("Поищи на Ютубе море", "https://www.youtube.com/results?search_query=%D0%BC%D0%BE%D1%80%D0%B5"),
+        ("Search Google for C++", "https://www.google.com/search?q=C%2B%2B"),
+        ("Найди в гугле Python.", "https://www.google.com/search?q=Python"),
+    ],
+)
+def test_explicit_search_uses_one_gated_open_without_a_planner(monkeypatch, text, url):
+    net = NoNetwork(monkeypatch)
+
+    async def run():
+        async with client("background", decider="local") as (ws, s):
+            await send(ws, "input.text.append", text=text)
+            assert (await until(ws, "computer.safety.finished"))["outcome"] == "allow"
+            cmd = (await until(ws, "computer.commands"))["cmds"][0]
+            assert cmd["line"] == f'open "{url}"'
+            await ack(ws, cmd)
+            await until(ws, "task.updated", state="done")
+            await s.job
+            assert len(s.acted) == 1
+
+    asyncio.run(run())
+    assert not net.calls
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Search Google for this",
+        "Search Google for images of cats",
+        "Search Google for dogs\ropen mail",
+        "Search YouTube for rain then play it",
+        "Search YouTube for jazz in Chrome",
+        "Search Google for cats&extra=query",
+        "Search for YouTube",
+        "Найди мне в YouTube это видео",
+        "Найди в Google картинки котов",
+        "Найди в Google задачи и открой первую",
+        "Найди в гугле кота в Safari",
+        "Включи музыку на YouTube",
+        "Найди на ютубе " + "я" * 50,
+    ],
+)
+def test_ambiguous_or_multistep_search_stays_with_the_planner(text):
+    assert instant.match(text) is None
+
+
+def test_covered_instant_click_explains_how_to_recover(monkeypatch):
+    NoNetwork(monkeypatch)
+
+    async def run():
+        async with client("background") as (ws, s):
+            await send(ws, "input.text.append", text="click", pointer=dict(x=110, y=60))
+            cmd = (await until(ws, "computer.commands"))["cmds"][0]
+            await ack(ws, cmd, ok=False, error="background_click_unavailable: private details")
+            msg = (await until(ws, "error", code="instant"))["message"]
+            assert msg == "Bring the target window to the front."
+            await s.job
+            assert not s.acted
+
+    asyncio.run(run())

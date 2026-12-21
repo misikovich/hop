@@ -28,6 +28,9 @@ CLIPBOARD_NOTICE = "I copied a picture to your clipboard. It replaced what you h
 READS_ITS_FRAME = frozenset({"inspect"})
 OPEN_KINDS = frozenset({"app", "folder", "url", "draft"})
 MAX_RECOVERIES = 2
+# Complete recovery instructions that fit on the companion's 40-character overlay.
+WINDOW_COVERED = "Bring the target window to the front."
+TARGET_MOVING = "The target kept changing. Try pausing."
 FOCUS_REPORT_LAG_S = 1.2
 
 VENDOR_NAMES = {
@@ -337,15 +340,15 @@ def client_to_session(at, frame):
 
 
 class SessionBrain(Brain):
+    executor: WireSink
     recording: Recording | None = None
     _recoveries = 0
     stops_on_refused_line = False
 
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        if isinstance(self.executor, WireSink):
-            self.executor.stopping = self._stopping
-            self.executor.releasing = lambda: self._releasing
+    def __init__(self, *, executor: WireSink, **kwargs):
+        super().__init__(executor=executor, **kwargs)
+        executor.stopping = self._stopping
+        executor.releasing = lambda: self._releasing
 
     def frontmost_app(self):
         name = self.executor.s.state.get("frontmost_app")
@@ -396,6 +399,8 @@ class SessionBrain(Brain):
 
     def _stop_reason(self, cmd, timing, error) -> str:
         if error:
+            if str(error).partition(":")[0] == "background_click_unavailable":
+                return WINDOW_COVERED
             detail = " ".join(redact(str(error)).split())[:160]
             return f"{cmd.verb} failed: {detail}" if detail else f"{cmd.verb} failed"
         if timing.extra.get("verdict") == "deny":
@@ -416,7 +421,7 @@ class SessionBrain(Brain):
             return
         if self.skips_past_stroke_limit(cmd, timing, assessment):
             return
-        self.executor.held.keys = list(s.state.get("held", []))
+        self.executor.held.keys = set(s.state.get("held", []))
         s.serial += 1
         s.cmd_id = f"c_{s.serial:012d}"
         preview = target(cmd, frame) if cmd.verb in MUTATING and cmd.verb != "copy" else None
@@ -442,7 +447,22 @@ class SessionBrain(Brain):
             self._done_summary = None
             self._refused_turn = True
             self.interrupt("command rejected")
-            if error == "stale_target":
+            if str(error).partition(":")[0] == "stale_target":
+                # Video frames can keep changing even when no click lands.
+                # Bound these retries independently of pixel differences.
+                if self._recoveries >= MAX_RECOVERIES:
+                    self.killswitch.trigger(TARGET_MOVING)
+                    return
+                self._recoveries += 1
+                self.feedback.append(
+                    f"{cmd.as_written} did not run (stale_target). Locate the control on the new screen. "
+                    "Prefer a listed #N or a known shortcut. If the target keeps moving, ask the user to pause it."
+                )
+                print(
+                    f"task step refused: {cmd.verb} stale_target, replan {self._recoveries}",
+                    file=sys.stderr,
+                    flush=True,
+                )
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
             elif (hint := recoverable(error, s.mode)) and self._recoveries < MAX_RECOVERIES:
@@ -491,8 +511,8 @@ class SessionBrain(Brain):
                 await self.report(t)
                 t.extra["reported"] = (t.app_response_t, t.feedback_t)
 
-    async def _turn(self, turn):
-        result = await super()._turn(turn)
+    async def _turn(self, turn: int, hold: asyncio.Event | None = None) -> tuple[int, bool]:
+        result = await super()._turn(turn, hold)
         await self.report_updates()
         return result
 
@@ -506,9 +526,12 @@ class SessionBrain(Brain):
         if not frame or not lines:
             raise ValueError("need a frame and at least one command")
         table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
-        commands = [parse_line(line, width=frame.width, height=frame.height, elements=table) for line in lines]
-        if any(not isinstance(c, Command) or "\n" in line or "\r" in line for c, line in zip(commands, lines)):
-            raise ValueError("invalid command batch")
+        commands: list[Command] = []
+        for line in lines:
+            parsed = parse_line(line, width=frame.width, height=frame.height, elements=table)
+            if not isinstance(parsed, Command) or "\n" in line or "\r" in line:
+                raise ValueError("invalid command batch")
+            commands.append(parsed)
         self.task = "Direct commands"
         self._planned_held = set(self.gate.held)
         with self.acting():

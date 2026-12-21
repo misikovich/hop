@@ -129,3 +129,36 @@ def test_loopback_forms_that_skip_the_proxy():
             await aclose_all()
 
     asyncio.run(check())
+
+
+def test_done_stream_returns_the_connection_to_the_pool():
+    # A MockTransport cannot tell us whether the HTTP chunk terminator was read.
+    connections = []
+
+    class Handler(_Handler):
+        def do_POST(self):
+            connections.append(self.client_address)
+            self.rfile.read(int(self.headers["content-length"]))
+            body = b'data: {"ok":true}\n\ndata: [DONE]\n\n'
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.send_header("transfer-encoding", "chunked")
+            self.end_headers()
+            self.wfile.write(b"%x\r\n" % len(body) + body + b"\r\n0\r\n\r\n")
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{server.server_port}/stream"
+
+        async def run():
+            try:
+                for _ in range(3):
+                    assert [e async for e in sse_json(url, headers={}, payload={})] == [{"ok": True}]
+            finally:
+                await aclose_all()
+
+        try:
+            asyncio.run(run())
+        finally:
+            server.shutdown()
+    assert len(set(connections)) == 1

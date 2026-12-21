@@ -59,3 +59,20 @@ def test_single_line_events_without_blank_separators(monkeypatch):
 def test_bad_line_does_not_hide_next_complete_object(monkeypatch):
     body = 'data: not-json\ndata: {"choices": [{"delta": {"content": "ok"}}]}\n\n'
     assert collect(monkeypatch, body) == ["ok"]
+
+
+def test_done_does_not_wait_for_a_proxy_that_never_closes(monkeypatch):
+    class HangingStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'data: {"ok":true}\n\ndata: [DONE]\n\n'
+            await asyncio.Event().wait()
+
+    async def run():
+        transport = httpx.MockTransport(lambda _: httpx.Response(200, stream=HangingStream()))
+        async with httpx.AsyncClient(transport=transport) as client:
+            monkeypatch.setattr(_http, "client", lambda base_url: client)
+            async with asyncio.timeout(1):
+                events = _http.sse_json("https://example.invalid", headers={}, payload={})
+                assert [e async for e in events] == [{"ok": True}]
+
+    asyncio.run(run())

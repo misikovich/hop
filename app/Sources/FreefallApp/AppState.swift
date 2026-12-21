@@ -15,8 +15,10 @@ struct Step: Identifiable, Codable, Equatable {
     var ok = true
     var via = ""
     var see: Double?, send: Double?, think: Double?, act: Double?, app: Double?, check: Double?
+    var writingMs: Double?  // first token of this command through its newline
+    var modelMs: Double { (think ?? 0) + (writingMs ?? 0) }
     var waitedMs: Double?  // confirmation wait inside Act
-    var totalMs: Double { [see, send, think, act, app, check].compactMap { $0 }.reduce(0, +) }
+    var totalMs: Double { [see, send, modelMs, act, app, check].compactMap { $0 }.reduce(0, +) }
 }
 
 struct TaskRecord: Identifiable, Codable, Equatable {
@@ -1818,24 +1820,47 @@ final class AppState: ObservableObject {
     }
 
     func commandDone(_ c: WireCommand, _ out: ExecOutcome) {
-        var s = Step(id: c.cmd_id, line: c.line, text: Step.words(for: c.line), status: out.ok ? .done : .failed, ok: out.ok, via: out.via)
+        let text = out.ok ? Step.words(for: c.line) : Step.failureWords(out.error)
+        var s = Step(id: c.cmd_id, line: c.line, text: text, status: out.ok ? .done : .failed, ok: out.ok, via: out.via)
         if let w = confirmStarted.removeValue(forKey: c.cmd_id) { s.waitedMs = Date().timeIntervalSince(w) * 1000 }
         TaskBook.record(s, session: brainSession, in: &tasks)
     }
 
     func clock(_ c: ClockReport) {
         guard let (i, j) = TaskBook.stepIndex(cmd: c.cmd_id, session: brainSession, in: tasks) else { return }
-        tasks[i].steps[j].see = c.obs
-        tasks[i].steps[j].send = c.net
-        tasks[i].steps[j].think = c.inf
-        tasks[i].steps[j].act = c.disp
-        tasks[i].steps[j].app = c.app
-        tasks[i].steps[j].check = c.fb
+        // Each mutation of tasks publishes to SwiftUI and rebuilds the activity card.
+        var step = tasks[i].steps[j]
+        step.apply(c)
+        guard step != tasks[i].steps[j] else { return }
+        tasks[i].steps[j] = step
         saveHistory(tasks, brainSession)
     }
 }
 
 extension Step {
+    mutating func apply(_ c: ClockReport) {
+        see = c.obs
+        send = c.net
+        think = c.inf
+        writingMs = c.line
+        act = c.disp
+        app = c.app
+        check = c.fb
+    }
+
+    /// The error detail may contain private app text. Keep only a known explanation.
+    static func failureWords(_ error: String?) -> String {
+        switch error?.prefix(while: { $0 != ":" }) {
+        case "stale_target": return "Target changed"
+        case "background_click_unavailable": return "Window needs to be in front"
+        case "no_target_app": return "No target app"
+        case "open_invalid_url": return "Invalid link"
+        case "open_not_found": return "App or folder not found"
+        case "replacement_unverified": return "Could not verify the edit"
+        default: return "Step failed"
+        }
+    }
+
     /// Plain words for a command line ("click 712 116" -> "Clicked").
     static func words(for line: String) -> String {
         guard let c = CommandParser.parse(line)?.command else { return line }

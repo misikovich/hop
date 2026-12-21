@@ -121,3 +121,20 @@ private func step(_ id: String, _ line: String) -> Step {
     let loaded = HistoryStore.load()
     #expect(loaded.count == 1 && loaded[0].id == "2" && loaded[0].title == "second")
 }
+
+@Test func clockUpdatesIncludeCommandGenerationOnce() throws {
+    var action = step("c1", "click 1 1")
+    let data = Data(#"{"cmd_id":"c1","obs":11,"net":12,"inf":13,"line":14,"disp":15,"app":16,"fb":17}"#.utf8)
+    let report = try JSONDecoder().decode(ClockReport.self, from: data)
+    action.apply(report)
+    action.apply(report)
+    #expect(action.modelMs == 27)
+    #expect(action.totalMs == 98)
+}
+
+@Test func failureWordsNeverClaimSuccessOrEchoErrorDetails() {
+    #expect(Step.failureWords("stale_target") == "Target changed")
+    #expect(Step.failureWords("background_click_unavailable: private title") == "Window needs to be in front")
+    #expect(Step.failureWords("private title") == "Step failed")
+    #expect(Step.failureWords(nil) == "Step failed")
+}

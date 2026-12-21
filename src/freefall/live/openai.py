@@ -17,7 +17,7 @@ from typing import Any, AsyncIterator, Sequence
 from urllib.parse import urlencode
 
 import certifi
-from websockets.asyncio.client import connect
+from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed
 
 from ..config import ws_proxy
@@ -73,8 +73,8 @@ class OpenAIRealtimeBackend:
         self.silence_ms = silence_ms
         self.speak = speak
         self.transcribe = transcribe
-        self._ws = None
-        self._cm = None
+        self._ws: ClientConnection | None = None
+        self._cm: connect | None = None
         self._lock = asyncio.Lock()
         self._images: list[str] = []
         self._crops_since_full = 0
@@ -127,10 +127,11 @@ class OpenAIRealtimeBackend:
         self.prefers_crops = False  # no full screen in the new conversation yet
 
     async def _send(self, payload: dict) -> None:
-        if self._ws is None:
-            raise ProviderError("Realtime WebSocket is not connected")
+        ws = self._ws
         async with self._lock:
-            await self._ws.send(json.dumps(payload))
+            if ws is None or ws is not self._ws:
+                raise ProviderError("Realtime WebSocket is not connected")
+            await ws.send(json.dumps(payload))
 
     async def send_audio(self, pcm: bytes, rate: int) -> None:
         from .base import resample_pcm16
@@ -189,9 +190,10 @@ class OpenAIRealtimeBackend:
         await self._send({"type": "response.create"})
 
     async def events(self) -> AsyncIterator[LiveEvent]:
-        while True:
+        ws = self._ws
+        while ws is not None and ws is self._ws:
             try:
-                ev = json.loads(await self._ws.recv())
+                ev = json.loads(await ws.recv())
             except ConnectionClosed as exc:
                 yield LiveEvent("error", text=f"closed ({exc.code})")
                 yield LiveEvent("closed")
@@ -230,6 +232,8 @@ class OpenAIRealtimeBackend:
             elif kind == "error":
                 err = ev.get("error") or {}
                 yield LiveEvent("error", text=str(err.get("code") or err.get("message") or "error"))
+
+        yield LiveEvent("closed")
 
     async def close(self) -> None:
         cm, self._cm, self._ws = self._cm, None, None

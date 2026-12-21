@@ -30,6 +30,8 @@ def _confidence(answer: Answer) -> float | None:
     signals: list[float] = []
     if answer.confidence is not None:
         signals.append(answer.confidence)
+    if answer.choice is None:
+        return None
     if answer.probabilities:
         signals.append(answer.probabilities.get(answer.choice, 0.0))
     return min(signals) if signals else None

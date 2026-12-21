@@ -266,8 +266,9 @@ public final class BrainProcess {
         args = arguments
         keysPrint = BrainLaunch.fingerprint(keys)
         stdinPipe = pipe
-        let deadline = Date().addingTimeInterval(startTimeout)
-        while Date() < deadline {
+        // Give the child its full startup budget even if the system clock changes.
+        let deadline = DispatchTime.now() + startTimeout
+        while DispatchTime.now() < deadline {
             if Self.listening(host: host, port: port) { return .started }
             if !p.isRunning { break }
             Thread.sleep(forTimeInterval: 0.2)
@@ -293,8 +294,8 @@ public final class BrainProcess {
         guard let p = process else { return }
         if p.isRunning {
             p.terminate()
-            let deadline = Date().addingTimeInterval(3)
-            while p.isRunning, Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+            let deadline = DispatchTime.now() + .seconds(3)
+            while p.isRunning, DispatchTime.now() < deadline { Thread.sleep(forTimeInterval: 0.05) }
             if p.isRunning { kill(p.processIdentifier, SIGKILL) }
         }
         try? stdinPipe?.fileHandleForWriting.close()

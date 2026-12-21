@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import suppress
 from typing import Any, AsyncIterator
 
 import httpx
@@ -98,7 +99,8 @@ def _safe_error_text(body: bytes, limit: int = 400) -> str:
 async def _sse_data(resp: httpx.Response) -> AsyncIterator[str | None]:
     """Mark event boundaries with None, including a missing final blank line."""
     saw_data = False
-    async for line in resp.aiter_lines():
+    lines = resp.aiter_lines()
+    async for line in lines:
         if not line:
             yield None
         elif line.startswith("data:"):
@@ -107,6 +109,15 @@ async def _sse_data(resp: httpx.Response) -> AsyncIterator[str | None]:
                 continue
             saw_data = True
             if data == "[DONE]":
+                # httpx returns the socket to the pool only after HTTP EOF.
+                # Consume the trailing blank line and chunk terminator, never
+                # more events. A proxy that holds the stream open shouldn't
+                # stall a finished turn or turn it into a retry.
+                with suppress(TimeoutError, httpx.HTTPError):
+                    async with asyncio.timeout(0.05):
+                        async for tail in lines:
+                            if tail:
+                                break
                 break
             yield data
     if not saw_data:

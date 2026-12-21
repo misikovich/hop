@@ -390,3 +390,82 @@ def test_an_opened_apps_name_never_changes_the_shared_app_or_the_excluded_apps(m
     opened = [r for r in results if r.command.verb == "open"]
     assert len(opened) == 1 and opened[0].error is None
     assert opened[0].opened_app is None
+
+
+def test_repeated_stale_targets_are_bounded_even_on_a_moving_screen(monkeypatch):
+    from test_server import frame
+
+    seen = []
+    planner(monkeypatch, [["click 10 10", "press return"]] * 10, seen)
+
+    async def run():
+        async with client("background") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="click the button")
+            for i in range(MAX_RECOVERIES + 1):
+                attempted = (await until(ws, "computer.commands"))["cmds"][0]
+                assert attempted["line"] == "click 10 10" and attempted["frame_seq"] == 17 + i
+                await ws.send(frame(18 + i, "black" if i % 2 == 0 else "white"))
+                await refuse(ws, attempted, "stale_target")
+            msg = (await until(ws, "error"))["message"]
+            assert "target kept changing" in msg and len(msg) <= 40
+            await until(ws, "task.updated", state="stopped")
+            assert not s.acted
+
+    asyncio.run(run())
+    assert len(seen) == MAX_RECOVERIES + 1
+    assert "did not run (stale_target)" in seen[1][1] and "user interrupted" not in seen[1][1]
+
+
+def test_occluded_click_stops_with_an_actionable_reason_and_no_dependent_input(monkeypatch):
+    seen = []
+    planner(monkeypatch, [["click 10 10", "press return"]], seen)
+
+    async def run():
+        async with client("background") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="click the button")
+            attempted = (await until(ws, "computer.commands"))["cmds"][0]
+            await refuse(ws, attempted, "background_click_unavailable: private window name")
+            msg = (await until(ws, "error"))["message"]
+            assert "Bring the target window to the front" in msg and "private window name" not in msg
+            assert len(msg) <= 40
+            await until(ws, "task.updated", state="stopped")
+
+    asyncio.run(run())
+    assert len(seen) == 1
+
+
+@pytest.mark.parametrize(("configured", "actions", "expected_turns"), [(0, 6, 7), (0, 14, 10), (3, 5, 3), (0, 0, 6)])
+def test_background_turn_budget_rewards_distinct_visible_actions_only(monkeypatch, configured, actions, expected_turns):
+    from freefall.config import Config
+    from freefall.server.session import Session
+    from freefall.types import Frame
+
+    seen = []
+    turns = [[f"scroll 10 10 0 {i + 1}"] for i in range(actions)]
+    turns.append(['done "found it"'] if actions else ["wait 1"])
+    planner(monkeypatch, turns, seen)
+
+    async def run():
+        s = Session(Config(provider="openrouter:test/planner", max_turns=configured, decider="local"))
+        try:
+            s.mode = "background"
+            s.modes.add(s.mode)
+            s.ring.push(Frame(b"first", 128, 96, 0))
+            b = s.brain(planning=True)
+
+            async def request(key, kind, timeout, *, cmds):
+                if cmds[0]["line"].startswith("scroll"):
+                    # The changed pixels beat the ack, but were captured after the scroll.
+                    s.ring.push(Frame(b"new", 128, 96, s.clock.now(), meta={"captured": 2.0}))
+                return {"ok": True, "at": 1.0}
+
+            monkeypatch.setattr(s, "request", request)
+            return await b.run("find the result")
+        finally:
+            await s.close()
+
+    result = asyncio.run(run())
+    assert result.turns == expected_turns
+    assert result.status == ("done" if actions == 6 else "max_turns")

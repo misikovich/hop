@@ -1,6 +1,7 @@
-"""Instant commands: a small English grammar matched before any model call.
+"""Instant commands matched before the planner runs.
 
     open <app or folder>       -> open "<name>"
+    search YouTube|Google for <terms> (also Russian) -> open the named site's search page
     scroll up|down [N]         -> scroll X Y 0 DY   (N notches of 3 lines, default 3)
     scroll down a [full] page | page down | scroll up 2 pages | half a page
                                -> scroll X Y 0 DY   (a page is 85% of the frame height)
@@ -32,6 +33,7 @@ import math
 import re
 import unicodedata
 from dataclasses import dataclass
+from urllib.parse import quote_plus
 
 from .act.keys import parse_combo
 from .commands import MAX_TYPE_CHARS, quote
@@ -59,6 +61,19 @@ _POLITE = re.compile(
 # For trailing words (also app, folder and key below), match only the last
 # separator and strip the rest. On a miss, \s+ retries at every space in a run.
 _PLEASE_SUFFIX = re.compile(r"\splease[.!]*$", re.I)
+# Only an explicit destination and literal search terms. A follow-up
+# ("search for that"), named browser or second action needs the planner.
+_SEARCH = re.compile(
+    r"(?:search (youtube|google) for|(?:найди|поищи)(?: мне)? (?:на|в) (youtube|google|ютубе?|гугле?)) "
+    r"([\w][\w +.-]{0,119})",
+    re.I,
+)
+_SEARCH_CONTEXT = re.compile(
+    r"\b(it|this|that|these|those|them|my|here|screen|play|open|click|send|using|but|or|images?|pictures?|photos?|"
+    r"и|а|или|но|затем|потом|в|на|через|открой|включи|покажи|отправь|картинк\w*|фото\w*|"
+    r"это\w*|эт[аиу]|его|е[её]|их|мо[йюяеё]|экран\w*)\b",
+    re.I,
+)
 _SCROLL = re.compile(
     r"^scroll\s+(up|down)(?:\s+(?:by\s+)?(\d{1,3})(?:\s+(?:times|notches|steps|lines))?|\s+(a\s+(?:little\s+)?bit|a\s+little|a\s+lot|more))?$",
     re.I,
@@ -284,6 +299,19 @@ def match(
     verb = verb_match.group(1).lower()
     rest = (verb_match.group(2) or "").strip()
 
+    if s.isprintable() and (search := _SEARCH.fullmatch(" ".join(s.split()))):
+        site = (search[1] or search[2]).casefold()
+        terms = search[3]
+        if _TASKY.search(terms) or _SEARCH_CONTEXT.search(terms) or len(terms.split()) > 8:
+            return None
+        base = (
+            "https://www.youtube.com/results?search_query="
+            if site == "youtube" or site.startswith("ютуб")
+            else "https://www.google.com/search?q="
+        )
+        url = base + quote_plus(terms)
+        return Intent("open", text=url) if len(url) <= MAX_LINK_CHARS else None
+
     # Quoted words are text to act on, never a shortcut ("search 'undo'").
     if not any(q in s for q in "\"'“”‘«»"):
         # Dictation and some keyboards send decomposed accents ("atra" plus a
@@ -369,8 +397,8 @@ def match(
 
     m = _TAB.match(low)
     if m:
-        keys = ("control", "tab") if m.group(1) == "next" else ("control", "shift", "tab")
-        return Intent("press", keys=keys)
+        tab_keys = ("control", "tab") if m.group(1) == "next" else ("control", "shift", "tab")
+        return Intent("press", keys=tab_keys)
 
     m = _ZOOM.match(low)
     if m:

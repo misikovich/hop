@@ -67,12 +67,12 @@ def test_proxy_passwords_cache_and_monkeypatch_invalidation(monkeypatch):
     def fake_proxies_a():
         nonlocal calls
         calls += 1
-        return {"https": "http://user:alpha-secret@proxy.local:8080"}
+        return {"https": "http://user:alpha-secret@example.com:8080"}
 
     def fake_proxies_b():
         nonlocal calls
         calls += 1
-        return {"https": "http://user:beta-secret@proxy.local:8080"}
+        return {"https": "http://user:beta-secret@example.com:8080"}
 
     monkeypatch.setattr(urllib.request, "getproxies", fake_proxies_a)
     assert redact.proxy_passwords() == ["alpha-secret"]
@@ -80,7 +80,7 @@ def test_proxy_passwords_cache_and_monkeypatch_invalidation(monkeypatch):
     assert calls == 1
 
     # Changing proxy env invalidates cache immediately.
-    monkeypatch.setenv("HTTPS_PROXY", "http://user:alpha-secret@proxy.local:8080")
+    monkeypatch.setenv("HTTPS_PROXY", "http://user:alpha-secret@example.com:8080")
     assert redact.proxy_passwords() == ["alpha-secret"]
     assert calls == 2
 
