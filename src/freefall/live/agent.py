@@ -382,23 +382,23 @@ class LiveAgent:
         hold = getattr(self.s, "frame_hold", None)
         return hold is not None and hold(f) is not None
 
-    def _prepare_frame(self, f: Frame, prev: Image.Image | None) -> tuple[Image.Image | None, Frame | None, str, str]:
+    def _prepare_frame(self, f: Frame, prev: Image.Image | None) -> tuple[Image.Image | None, Frame | None, str]:
         """Worker-thread part of _frames(): decode, diff against `prev`, and
         crop small changes for backends that bill each image separately.
-        Returns (img, send, note, kind) with kind "bad" (unreadable), "same"
-        (no change; img is the decoded frame) or "send"."""
+        Return no image for an unreadable frame, or no outgoing frame
+        when the image is unchanged."""
         try:
             with Image.open(BytesIO(f.jpeg)) as im:
                 img = im.convert("RGB")
         except Exception:
-            return None, None, "", "bad"
+            return None, None, ""
         frac, box = diff_box(prev, img)
         if box is None:
-            return img, None, "", "same"
+            return img, None, ""
         send, note = f, ""
         if self.backend.prefers_crops and prev is not None and frac < self.crop_below:
             send, note = self._crop(f, img, box)
-        return img, send, note, "send"
+        return img, send, note
 
     async def _frames(self) -> None:
         """Change-gated frames at <= the backend's fps (paced by activity);
@@ -420,14 +420,16 @@ class LiveAgent:
             while (wait := self.frame_gap() - (time.monotonic() - last_sent)) > 0:
                 await asyncio.sleep(min(wait, 0.1))
             f = ring.newest()
+            if f is None:
+                continue
             last_seq = f.seq
             if self.frame_held(f):
                 self.metrics.frames_skipped += 1
                 continue
-            img, send, note, kind = await asyncio.to_thread(self._prepare_frame, f, prev)
-            if kind == "bad":
+            img, send, note = await asyncio.to_thread(self._prepare_frame, f, prev)
+            if img is None:
                 continue
-            if kind == "same":
+            if send is None or self.frame_held(f):
                 self.metrics.frames_skipped += 1
                 continue
             if send is not f:
@@ -641,7 +643,7 @@ class LiveAgent:
         m_verb = _VERB.match(line)
         verb = VERB_ALIASES.get(m_verb.group(1).lower(), m_verb.group(1).lower()) if m_verb else ""
         resolved = line
-        if verb in REF_VERBS and REF.search(resolved):
+        if m_verb and verb in REF_VERBS and REF.search(resolved):
             parts: list[str] = []
             pos = 0
             target_at = len(line) - len(line[m_verb.end() :].lstrip())
@@ -683,7 +685,7 @@ class LiveAgent:
                     return None, f'{line!r}: use @"description" or a find ref, not raw coordinates'
         return resolved, None
 
-    async def tool_act(self, lines: list[str] | str = ()) -> dict:
+    async def tool_act(self, lines: list[str] | str | None = None) -> dict:
         if isinstance(lines, str):
             lines = [l for l in lines.splitlines() if l.strip()]
         if not lines:
@@ -723,7 +725,7 @@ class LiveAgent:
                         return {"ok": False, "done": done, "error": status}
         return {"ok": True, "done": done}
 
-    async def tool_draw(self, lines: list[str] | str = ()) -> dict:
+    async def tool_draw(self, lines: list[str] | str | None = None) -> dict:
         """Draw lines only (draw.py), through the same path as act: the brain's
         draw limits, the client's checks. @"target" becomes its centre."""
         if isinstance(lines, str):

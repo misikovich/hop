@@ -1399,3 +1399,65 @@ def test_live_start_error_hides_proxy_passwords_with_slash_or_at(monkeypatch, ca
     for text in (shown, log):
         assert "InvalidProxy" in text and "127.0.0.1:9" in text
         assert "Pr0xy" not in text and "S3cret" not in text, text
+
+
+@pytest.mark.parametrize("backend_type", [GeminiLiveBackend, OpenAIRealtimeBackend])
+def test_disconnected_live_backends_end_events_and_reject_sends(backend_type):
+    from freefall.providers.base import ProviderError
+
+    async def run():
+        backend = backend_type(api_key="k")
+        await backend.close()
+        assert [event async for event in backend.events()] == [LiveEvent("closed")]
+        with pytest.raises(ProviderError, match="not connected"):
+            await backend.send_text("hello")
+
+    asyncio.run(run())
+
+
+def test_queued_realtime_send_cannot_cross_a_connection_change():
+    from freefall.providers.base import ProviderError
+
+    async def run():
+        backend = OpenAIRealtimeBackend(api_key="k")
+        first, second = AsyncMock(), AsyncMock()
+        backend._ws = first
+        async with backend._lock:
+            send = asyncio.create_task(backend.send_text("for the first conversation"))
+            await asyncio.sleep(0)
+            await backend.close()
+            backend._ws = second
+        with pytest.raises(ProviderError, match="not connected"):
+            await send
+        first.send.assert_not_awaited()
+        second.send.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+def test_gemini_close_detaches_the_session_before_waiting():
+    from freefall.providers.base import ProviderError
+
+    async def run():
+        backend = GeminiLiveBackend(api_key="k")
+        session = backend.session = AsyncMock()
+        closing, finish = asyncio.Event(), asyncio.Event()
+
+        async def close():
+            closing.set()
+            await finish.wait()
+
+        session.close.side_effect = close
+        task = asyncio.create_task(backend.close())
+        await closing.wait()
+        try:
+            with pytest.raises(ProviderError, match="not connected"):
+                await backend.send_tool_result("call-1", "act", {})
+            session.send_tool_response.assert_not_awaited()
+        finally:
+            finish.set()
+            await task
+        await backend.close()
+        session.close.assert_awaited_once()
+
+    asyncio.run(run())

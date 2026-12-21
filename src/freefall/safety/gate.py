@@ -555,6 +555,15 @@ def _bash_reading(text: str, cut: bool, legacy: bool = False) -> str:
     # function (`function f case ...`).
     stack: list[list] = [["cmd", "", 0, n, n, 0, True, True, False]]
     pairs: dict[int, int] | None = None
+
+    def arithmetic_at(pos: int, limit: int) -> bool:
+        nonlocal pairs
+        if legacy:
+            return True
+        if pairs is None:
+            pairs = _paren_pairs(text)
+        return _arithmetic(pairs, pos, limit)
+
     pending: list[tuple[str, bool, bool]] = []
     lines = None
     i = 0
@@ -593,13 +602,11 @@ def _bash_reading(text: str, cut: bool, legacy: bool = False) -> str:
                 out.append("$$")
                 i += 2
                 continue
-            if nxt == "(" and text.startswith("$((", i):
-                pairs = _paren_pairs(text) if pairs is None and not legacy else pairs
-                if legacy or _arithmetic(pairs, i + 1, limit):
-                    stack.append(["ar", "", 0, limit, limit, 0, False, False, False])
-                    out.append("$((")
-                    i += 3
-                    continue
+            if nxt == "(" and text.startswith("$((", i) and arithmetic_at(i + 1, limit):
+                stack.append(["ar", "", 0, limit, limit, 0, False, False, False])
+                out.append("$((")
+                i += 3
+                continue
             if nxt == "(":
                 stack.append(["cmd", ")", 0, limit, limit, 0, True, True, False])
                 out.append("$(")
@@ -684,11 +691,9 @@ def _bash_reading(text: str, cut: bool, legacy: bool = False) -> str:
                     ctx[6], ctx[7], ctx[8] = reserved
                     continue
             dparen = word and text.startswith("((", i)
-            if dparen and not legacy:
-                pairs = _paren_pairs(text) if pairs is None else pairs
             if c == '"':
                 stack.append(["dq", "", 0, limit, limit, 0, False, False, False])
-            elif dparen and (legacy or _arithmetic(pairs, i, limit)):
+            elif dparen and arithmetic_at(i, limit):
                 stack.append(["ar", "", 0, limit, limit, 0, False, False, False])
                 out.append("((")
                 i += 2
@@ -1822,7 +1827,7 @@ class SafetyGate:
         if cmd.verb == "el_type" and not plain_line(cmd.args["text"]):
             return None
         el = command_element(cmd)
-        if self.floor(cmd, "", [el]):
+        if el is None or self.floor(cmd, "", [el]):
             return None
         what = element_describe(el)
         if cmd.verb == "el_type":
@@ -1884,7 +1889,7 @@ class SafetyGate:
                 problem = "no risk answer" if a is None else f"unusable risk score {a.score!r}"
                 backend = f"{backend} (decider returned {problem})"
             if score is None or not getattr(self.decider, "text_only", False):
-                if key is not None and score is not None:
+                if self.cache is not None and key is not None and score is not None:
                     self.cache.put(key, score, backend)
                 ms = (time.perf_counter() - t0) * 1000
                 return score, ms, backend
@@ -1908,7 +1913,7 @@ class SafetyGate:
             backend = f"{backend} (offline check returned no usable risk score)"
         elif decided is not None:
             score = max(score, decided)
-        if key is not None and score is not None and decided is not None:
+        if self.cache is not None and key is not None and score is not None and decided is not None:
             self.cache.put(key, score, backend)
         return score, ms, backend
 

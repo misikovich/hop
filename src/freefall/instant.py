@@ -397,8 +397,8 @@ def match(
 
     m = _TAB.match(low)
     if m:
-        keys = ("control", "tab") if m.group(1) == "next" else ("control", "shift", "tab")
-        return Intent("press", keys=keys)
+        tab_keys = ("control", "tab") if m.group(1) == "next" else ("control", "shift", "tab")
+        return Intent("press", keys=tab_keys)
 
     m = _ZOOM.match(low)
     if m:

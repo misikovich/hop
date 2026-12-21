@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import MutableMapping
 from pathlib import Path
 
 NAME = "Hop"
@@ -40,7 +41,7 @@ def migrate_legacy_paths(home: Path | None = None) -> list[str]:
     return moved
 
 
-def apply_env_aliases(env: dict | None = None) -> None:
+def apply_env_aliases(env: MutableMapping[str, str] | None = None) -> None:
     """HOP_X sets FREEFALL_X unless FREEFALL_X is already set."""
     env = os.environ if env is None else env
     for key in [k for k in env if k.startswith("HOP_")]:

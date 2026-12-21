@@ -140,7 +140,7 @@ def strip_links(text: str) -> str:
 _NUM = re.compile(r"-?\d+(?:\.\d+)?")
 _ELEM = re.compile(r"#(\d{1,6})")
 _TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'|[^\s,"\']+')
-_SEP = re.compile(r"[\s,]*")
+_SEP = re.compile(r"[\s,]+")
 _NUM_COUNT = {
     "box": 4,
     "highlight": 4,
@@ -192,7 +192,8 @@ def tokens(rest: str) -> list[str] | Bad:
     out: list[str] = []
     i = 0
     while True:
-        i = _SEP.match(rest, i).end()
+        if sep := _SEP.match(rest, i):
+            i = sep.end()
         if i >= len(rest):
             return out
         m = _TOKEN.match(rest, i)

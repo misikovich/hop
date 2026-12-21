@@ -583,3 +583,11 @@ def test_brain_still_asks_before_send(monkeypatch):
     ran, risk = asyncio.run(run_task(monkeypatch, 'type #1 "hi"\npress #3\ndone "sent"\n'))
     assert risk == []  # the floor confirmed locally: no decider call
     assert "press #3" not in ran  # the floor asked and the test refused
+
+
+def test_a_missing_element_cannot_take_the_fast_path():
+    from freefall.commands import Command
+
+    gate = SafetyGate(fast_path=True)
+    assert gate.fast_allow(Command("el_press", {"el": 1}, "press #1")) is None
+    assert gate.fast_allow(Command("el_type", {"el": 1, "text": "hi"}, 'type #1 "hi"')) is None

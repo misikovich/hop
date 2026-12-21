@@ -155,10 +155,14 @@ def _open(feed: Feed, url: str, accept: str, timeout: float):
     for _ in range(MAX_REDIRECTS + 1):
         feed.check_url(url)
         parts = urlsplit(url)
+        host = parts.hostname
+        if not host:
+            raise UpdateError("Update URL has no hostname.")
+        conn: http.client.HTTPConnection
         if parts.scheme == "https":
-            conn = http.client.HTTPSConnection(parts.hostname, parts.port, timeout=timeout, context=_tls_context())
+            conn = http.client.HTTPSConnection(host, parts.port, timeout=timeout, context=_tls_context())
         else:
-            conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=timeout)
+            conn = http.client.HTTPConnection(host, parts.port, timeout=timeout)
         path = parts.path or "/"
         if parts.query:
             path += "?" + parts.query
@@ -221,12 +225,12 @@ def parse_version(text: str) -> tuple[int, int, int]:
     m = SEMVER.fullmatch(text.strip())
     if not m:
         raise UpdateError(f"{text!r} is not a version like 1.2.3.")
-    return tuple(int(g) for g in m.groups())  # type: ignore[return-value]
+    return int(m[1]), int(m[2]), int(m[3])
 
 
 def tag_version(tag: str) -> tuple[int, int, int] | None:
     m = TAG.fullmatch(tag or "")
-    return tuple(int(g) for g in m.groups()) if m else None  # type: ignore[return-value]
+    return (int(m[1]), int(m[2]), int(m[3])) if m else None
 
 
 def platform_id(system: str | None = None, machine: str | None = None) -> str:
@@ -384,7 +388,8 @@ def pick_release(releases: list, current: tuple[int, int, int]) -> dict | None:
     for r in releases if isinstance(releases, list) else []:
         if not isinstance(r, dict) or r.get("draft") is not False or r.get("prerelease") is not False:
             continue
-        v = tag_version(r.get("tag_name") if isinstance(r.get("tag_name"), str) else "")
+        tag = r.get("tag_name")
+        v = tag_version(tag) if isinstance(tag, str) else None
         if v is None or v <= best_v:
             continue
         names = {a.get("name") for a in r.get("assets") or [] if isinstance(a, dict)}

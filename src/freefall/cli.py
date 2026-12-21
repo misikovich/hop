@@ -323,11 +323,11 @@ def cmd_notes(args) -> int:
                 app, lines = store.add(args.app, args.text)
                 print(f"{app}: {len(lines)} of {MAX_LINES} notes")
             case "remove":
-                app = store.remove(args.app)
-                if app is None:
+                removed = store.remove(args.app)
+                if removed is None:
                     print(f"no notes for {args.app.strip()}")
                     return 1
-                print(f"removed the notes for {app}")
+                print(f"removed the notes for {removed}")
             case "clear":
                 store.clear()
                 print("removed all app notes")
@@ -354,25 +354,28 @@ def cmd_notes(args) -> int:
 def _notes_json(args, cfg, store) -> int:
     from .app_notes import AppNotesError
 
-    out = {"ok": True, "error": None, "app": None, "apps": {}, "enabled": bool(cfg.app_notes)}
+    app: str | None = None
+    error: str | None = None
     try:
         match args.notes_cmd or "list":
             case "add":
-                out["app"], _ = store.add(args.app, args.text)
+                app, _ = store.add(args.app, args.text)
             case "remove":
-                out["app"] = store.remove(args.app)
-                if out["app"] is None:
-                    out.update(ok=False, error=f"no notes for {args.app.strip()}")
+                app = store.remove(args.app)
+                if app is None:
+                    error = f"no notes for {args.app.strip()}"
             case "clear":
                 store.clear()
     except AppNotesError as exc:
-        out.update(ok=False, error=str(exc))
+        error = str(exc)
     try:
-        out["apps"] = store.all()
+        apps = store.all()
     except AppNotesError as exc:
-        out.update(ok=False, error=out["error"] or str(exc))
+        apps = {}
+        error = error or str(exc)
+    out = {"ok": error is None, "error": error, "app": app, "apps": apps, "enabled": bool(cfg.app_notes)}
     print(json.dumps(out, ensure_ascii=True))
-    return 0 if out["ok"] else 1
+    return 0 if error is None else 1
 
 
 def _check_ollama(url: str) -> str:
@@ -403,11 +406,11 @@ def cmd_doctor(args) -> int:
         print(f"  key {env}: {state}")
     if split_spec(cfg.provider)[0] == "ollama":
         print(f"  ollama: {_check_ollama(cfg.base_url('ollama'))}")
-    if not _vendor_has_key(cfg, cfg.provider):
-        vendor = _key_vendor(cfg.provider)
-        print(
-            f"note: {cfg.provider} needs {KEY_ENV_FOR.get(vendor or '', vendor)} (or save it in Hop.app Settings > Models)"
-        )
+    for required in _key_vendors(cfg.provider):
+        if not cfg.api_key(required):
+            print(
+                f"note: {cfg.provider} needs {KEY_ENV_FOR.get(required, required)} (or save it in Hop.app Settings > Models)"
+            )
     return 0
 
 

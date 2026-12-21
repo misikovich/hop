@@ -162,3 +162,17 @@ def test_resolver_retries_when_a_changed_frame_arrives(monkeypatch):
         assert found is not None and found.via == "ax" and query.await_count == 3
 
     asyncio.run(run())
+
+
+def test_hold_starting_while_a_frame_is_decoded_prevents_upload(monkeypatch):
+    prepare = LiveAgent._prepare_frame
+
+    def hold_during_decode(self, frame, prev):
+        result = prepare(self, frame, prev)
+        frame.meta["held"] = True
+        return result
+
+    monkeypatch.setattr(LiveAgent, "_prepare_frame", hold_during_decode)
+    sent, frames = run_frames(monkeypatch, act_t=0.0, until=2.0)
+    assert frames and any(f.meta["held"] for f in frames)
+    assert not sent
