@@ -328,3 +328,45 @@ async def until_frame(s, seq):
             return
         await asyncio.sleep(0.01)
     raise AssertionError(f"frame {seq} never reached the ring")
+
+
+def test_one_response_window_shared_by_history_and_followup_turns():
+    from test_brain import make
+
+    brain, _, _, _ = make(
+        ["scroll 10 10 0 100\n", "wait 1\n", 'done "at bottom"\n'], dry_run=False, early_done_threshold=None
+    )
+    calls = []
+
+    async def still(t, timeout, client_t=None):
+        calls.append((t, client_t))
+        return None
+
+    brain.ring.wait_change_after = still
+    result = asyncio.run(brain.run("scroll to bottom"))
+    assert result.status == "done"
+    assert calls == [(result.timings[0].dispatched_t, None)]
+
+
+def test_background_open_followed_by_done_never_waits_for_the_front_app_again():
+    from test_brain import make
+
+    brain, _, _, _ = make(
+        ['open "Safari"\n', 'done "opened"\n'], background=True, dry_run=False, early_done_threshold=None
+    )
+
+    async def run():
+        # An observational clock may be pending, but a later read-only turn
+        # must not block on that clock or open a second response window.
+        async with asyncio.timeout(0.5):
+            assert (await brain.run("launch Safari")).status == "done"
+        assert not brain.ring._waiters
+
+    asyncio.run(run())
+
+
+def test_history_never_reports_pre_input_pixels_as_the_click_response():
+    before, _ = click_then_done_brain(captured=1.4)
+    after, _ = click_then_done_brain(captured=1.6)
+    assert before.timings[0].app_response_t is None
+    assert after.timings[0].clocks()["app_response"] == 0.0

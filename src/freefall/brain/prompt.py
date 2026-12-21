@@ -6,6 +6,7 @@ import re
 
 from ..commands import MAX_STROKE_POINTS, MAX_STROKES_PER_TURN
 from ..types import Frame
+from .vision import view_frame as view_frame  # public import retained for existing callers
 
 _NOTE_MARKERS = re.compile(
     r"`{3,}|~{3,}|<\|[^|<>]*\|>|</?\s*(?:system|user|assistant|developer|instructions?|tool)\b[^>]*>|"
@@ -100,7 +101,8 @@ done "summary"            (task complete)
 {DRAW_SECTION}
 How to work:
 - Start with the most useful command immediately; emit up to 6 confident commands, then stop for a fresh screenshot.
-- End the turn after actions that change the screen significantly (opening an app, page load, dialog).
+- For a simple open or search request, emit open and done in the same reply. A results page is only a search, never proof that an item played, a file was found or another action succeeded.
+- When you need to see the effect of a click, scroll or navigation, end the turn. Hop checks for screen changes automatically. Use wait only for a visible loading state or a delay the user requested. Use inspect only for unreadable details, then act on the zoom or ask for help.
 {_MAC_OPEN_LINES}
 - Click the center of targets; never guess coordinates outside the screenshot.
 {DRAW_IN_APP}
@@ -153,43 +155,6 @@ def system_prompt(
     seen = DRAW_VISIBLE_NOTE if draw and draw_visible else ""
     el = (ELEMENT_PROMPT + (DRAW_ELEMENT_PROMPT if draw else "")) if elements else ""
     return prompt + el + seen + _language_hint(language)
-
-
-def view_frame(frame: Frame, max_edge: int) -> Frame:
-    """Return a cached resized copy of `frame` for the planner (BILINEAR for speed)."""
-    long_edge = max(frame.width, frame.height)
-    if max_edge <= 0 or long_edge <= max_edge:
-        return frame
-    cached = frame._resized.get(max_edge)
-    if cached is not None:
-        return cached
-    from io import BytesIO
-
-    from PIL import Image
-
-    scale = max_edge / long_edge
-    w, h = max(1, round(frame.width * scale)), max(1, round(frame.height * scale))
-    try:
-        with Image.open(BytesIO(frame.jpeg)) as im:
-            img = im.convert("RGB").resize((w, h), Image.Resampling.BILINEAR)
-            buf = BytesIO()
-            img.save(buf, "JPEG", quality=80)
-    except Exception:
-        return frame
-    out = Frame(
-        jpeg=buf.getvalue(),
-        width=w,
-        height=h,
-        t=frame.t,
-        seq=frame.seq,
-        display=frame.display,
-        changed=frame.changed,
-        diff=frame.diff,
-        label=frame.label,
-        meta=frame.meta,
-    )
-    frame._resized[max_edge] = out
-    return out
 
 
 def build_context(
@@ -255,6 +220,10 @@ def build_context(
             "Mode: dry-run. Commands are recorded, not executed, so the screenshot keeps showing the "
             "original screen. Assume every confirmed command worked; do NOT repeat confirmed commands; "
             'write done "summary" once all steps are emitted.'
+        )
+    if turn == max_turns and not dry_run:
+        lines.append(
+            "Last turn. Finish only what you can verify. If blocked, say what is missing instead of waiting or inspecting again."
         )
     lines.append(f"Turn {turn} of {max_turns}. Reply with command lines only.")
     return "\n".join(lines)

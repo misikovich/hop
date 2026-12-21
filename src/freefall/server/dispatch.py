@@ -28,6 +28,9 @@ CLIPBOARD_NOTICE = "I copied a picture to your clipboard. It replaced what you h
 READS_ITS_FRAME = frozenset({"inspect"})
 OPEN_KINDS = frozenset({"app", "folder", "url", "draft"})
 MAX_RECOVERIES = 2
+# Complete recovery instructions that fit on the companion's 40-character overlay.
+WINDOW_COVERED = "Bring the target window to the front."
+TARGET_MOVING = "The target kept changing. Try pausing."
 FOCUS_REPORT_LAG_S = 1.2
 
 VENDOR_NAMES = {
@@ -396,6 +399,8 @@ class SessionBrain(Brain):
 
     def _stop_reason(self, cmd, timing, error) -> str:
         if error:
+            if str(error).partition(":")[0] == "background_click_unavailable":
+                return WINDOW_COVERED
             detail = " ".join(redact(str(error)).split())[:160]
             return f"{cmd.verb} failed: {detail}" if detail else f"{cmd.verb} failed"
         if timing.extra.get("verdict") == "deny":
@@ -442,7 +447,22 @@ class SessionBrain(Brain):
             self._done_summary = None
             self._refused_turn = True
             self.interrupt("command rejected")
-            if error == "stale_target":
+            if str(error).partition(":")[0] == "stale_target":
+                # Video frames can keep changing even when no click lands.
+                # Bound these retries independently of pixel differences.
+                if self._recoveries >= MAX_RECOVERIES:
+                    self.killswitch.trigger(TARGET_MOVING)
+                    return
+                self._recoveries += 1
+                self.feedback.append(
+                    f"{cmd.as_written} did not run (stale_target). Locate the control on the new screen. "
+                    "Prefer a listed #N or a known shortcut. If the target keeps moving, ask the user to pause it."
+                )
+                print(
+                    f"task step refused: {cmd.verb} stale_target, replan {self._recoveries}",
+                    file=sys.stderr,
+                    flush=True,
+                )
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
             elif (hint := recoverable(error, s.mode)) and self._recoveries < MAX_RECOVERIES:

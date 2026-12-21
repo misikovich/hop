@@ -194,3 +194,87 @@ def test_an_undecodable_frame_passes_through_unchanged():
     brain, provider, _ = make_brain('done "ok"\n', frame)
     asyncio.run(brain.run("test"))
     assert provider.seen[0]["images"] == [frame]
+
+
+def test_scroll_then_inspect_zooms_the_post_scroll_view_once():
+    brain, provider, _ = make_brain(
+        ["scroll 50 50 0 100\nwait 1\ninspect 0 0 10 20\ninspect 0 0 10 20\n", 'done "read"\n'],
+        Frame(jpeg(128, 96), 128, 96, 0),
+        dry_run=False,
+        early_done_threshold=None,
+    )
+    execute = brain.executor.execute
+
+    async def post(cmd, frame):
+        result = await execute(cmd, frame)
+        if cmd.verb == "scroll":
+            brain.ring.push(Frame(jpeg(128, 96, "black"), 128, 96, brain.clock.now()))
+        return result
+
+    brain.executor.execute = post
+    assert asyncio.run(brain.run("read the next line")).status == "done"
+    screen, zoom = provider.seen[1]["images"]
+    assert zoom.t == screen.t and zoom.width == 40 and zoom.height == 80
+    with Image.open(BytesIO(zoom.jpeg)) as crop:
+        assert crop.getpixel((0, 0)) == (0, 0, 0)
+
+
+def test_capture_hold_invalidates_queued_zooms_and_old_history_frames():
+    first = Frame(jpeg(128, 96), 128, 96, 0)
+    brain, provider, _ = make_brain(["inspect 4 4 20 20\n", 'done "read"\n'], first, frames_per_turn=2)
+    new = Frame(jpeg(128, 96, "black"), 128, 96, 1, meta={"hold_generation": 1})
+    execute = brain.executor.execute
+
+    async def post(cmd, frame):
+        result = await execute(cmd, frame)
+        if cmd.verb == "inspect":
+            brain.ring.push(new)
+            brain.frame_ready = lambda f: f is new
+        return result
+
+    brain.executor.execute = post
+    assert asyncio.run(brain.run("read")).status == "done"
+    assert provider.seen[1]["images"] == [new]
+    assert "capture changed" in provider.seen[1]["messages"][1].content
+
+
+def test_hold_while_waiting_for_elements_rebuilds_the_snapshot():
+    first = Frame(jpeg(128, 96), 128, 96, 0)
+    brain, provider, _ = make_brain('done "read"\n', first, frames_per_turn=2)
+    new = Frame(jpeg(128, 96, "black"), 128, 96, 1, meta={"hold_generation": 1})
+    requests = []
+
+    class Elements:
+        async def wait_for(self, seq, width, height):
+            requests.append(seq)
+            if seq == first.seq:
+                brain.frame_ready = lambda f: f is new
+                brain.ring.push(new)
+            return None
+
+    brain.elements = Elements()
+    assert asyncio.run(brain.run("read")).status == "done"
+    assert requests == [first.seq, new.seq]
+    assert provider.seen[0]["images"] == [new]
+
+
+def test_zooms_decode_once_and_use_the_planners_coordinate_space(monkeypatch):
+    from freefall.brain.vision import Inspections, planner_views
+
+    frame = Frame(jpeg(1280, 800), 1280, 800, 0)
+    regions = Inspections()
+    for x in range(0, 800, 100):
+        regions.add(frame, x=x, y=100, w=50, h=100)
+    decode = Image.open
+    opened = []
+
+    def counted(*args, **kwargs):
+        opened.append(1)
+        return decode(*args, **kwargs)
+
+    monkeypatch.setattr(Image, "open", counted)
+    views, zooms, warning = planner_views([frame], 640, regions)
+    assert views[0].width == 640 and len(opened) == 1
+    assert len(zooms) == 6 and "first six" in warning
+    assert zooms[1].label == "inspect (50, 50, 75, 100)"
+    assert (zooms[1].width, zooms[1].height) == (200, 400)

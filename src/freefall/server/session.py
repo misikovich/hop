@@ -38,7 +38,7 @@ from ..tasks import TaskStore
 from ..tasks.routines import Recording
 from ..elements import ElementStore
 from ..types import Frame
-from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
+from .dispatch import TARGET_MOVING, WINDOW_COVERED, DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
 from . import routines
 
 HEADER = struct.Struct(">BdI")
@@ -306,6 +306,8 @@ def failure_message(result) -> str:
         # text the model typed: never echoed to the overlay, History or log.
         text = "Stopped: the same actions kept repeating without progress"
     elif result.status == "stopped":
+        if result.summary in (WINDOW_COVERED, TARGET_MOVING):
+            return result.summary
         text = "Task stopped" + (f": {result.summary}" if result.summary and result.summary != "stopped" else "")
     else:
         text = "Task ended without verification" + (f": {reason}" if reason else "")
@@ -1069,6 +1071,8 @@ class Session:
             config=BrainConfig(
                 dry_run=self.mode == "dry-run",
                 max_turns=cfg.turns_for(self.mode),
+                progress_turns=cfg.progress_turns_for(self.mode),
+                app_client=True,
                 max_seconds=cfg.max_seconds,
                 max_tokens=cfg.max_tokens,
                 frames_per_turn=cfg.frames_per_turn,
@@ -1359,6 +1363,7 @@ class Session:
         "open_not_found": "no app or folder by that name",
         "off_target_app": "this session only acts in its target app",
         "stale_target": "the screen changed; try again",
+        "background_click_unavailable": WINDOW_COVERED,
         "mode_unavailable": "that mode is not available",
         "guide_mode": "Guide mode never acts; switch to Background or Drive to run it",
     }
@@ -1448,7 +1453,8 @@ class Session:
                     else ("blocked by the safety gate" if failed else "stopped")
                 )
                 why = self.INSTANT_ERRORS.get(why.split(":")[0], why)
-                await self.emit("error", code="instant", message=f"“{t.title[:80]}” did not run: {why}"[:300])
+                message = why if why == WINDOW_COVERED else f"“{t.title[:80]}” did not run: {why}"[:300]
+                await self.emit("error", code="instant", message=message)
             else:
                 status = "done"
         except AgentActing as exc:

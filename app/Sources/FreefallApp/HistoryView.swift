@@ -241,7 +241,7 @@ struct HistoryView: View {
     static func actionAccessibilityLabel(_ n: Int, _ s: Step) -> String {
         let outcome = s.ok ? "passed" : "failed"
         var label = "Action \(n), \(outcome), \(s.text), \(String(format: "%.1f", s.totalMs / 1000)) seconds: "
-            + "see \(Int(s.see ?? 0)) ms, send \(Int(s.send ?? 0)) ms, think \(Int(s.think ?? 0)) ms, "
+            + "see \(Int(s.see ?? 0)) ms, send \(Int(s.send ?? 0)) ms, think \(Int(s.modelMs)) ms, "
             + "act \(Int(s.act ?? 0)) ms, app \(Int(s.app ?? 0)) ms, check \(Int(s.check ?? 0)) ms"
         if let waited = s.waitedMs, waited > 0 {
             label += ", waited \(Int(waited)) ms for you"
@@ -250,7 +250,7 @@ struct HistoryView: View {
     }
 
     func actionRow(_ n: Int, _ s: Step, scale: Double) -> some View {
-        let values = [s.see, s.send, s.think, s.act, s.app, s.check].map { $0 ?? 0 }
+        let values = [s.see, s.send, s.modelMs, s.act, s.app, s.check].map { $0 ?? 0 }
         return HStack(spacing: 8) {
             Text("\(n)").font(T.mono).foregroundStyle(P.ink3).frame(width: 16, alignment: .leading)
             VStack(alignment: .leading, spacing: 2) {

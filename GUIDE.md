@@ -31,6 +31,12 @@ make open           # Launch app/build/Hop.app
 
 Settings and data live in `~/.config/hop`, `~/.hop`, and `~/Library/Application Support/Hop` (first launch migrates legacy Freefall folders, defaults, and Keychain keys). Any `FREEFALL_*` brain env var also accepts `HOP_*`.
 
+### Searches and turn limits
+
+For a short, explicit request like “Search YouTube for jazz” or “Найди в Google погоду”, Hop opens the named site's search page through the usual safety checks. The browser sends the search terms to that site. Hop skips the planner for these requests. Requests to act on a result or use something on screen still use the planner.
+
+Background tasks start with six planner turns. A successful action that differs from the previous turn and produces a visible change can add one turn, up to ten in total. Extra turns can incur model charges. Set a positive `max_turns` in `~/.config/hop/config.toml` to choose a fixed limit.
+
 ### OpenRouter routing
 
 To prioritize lower time-to-first-token (faster routes may cost more), add to `~/.config/hop/config.toml` and restart Hop:

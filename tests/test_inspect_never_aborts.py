@@ -7,7 +7,7 @@ earlier), so the stale-target check meant for clicks failed the inspect with
 turn and dropped the `done`. The model then typed the calculation again and
 the run ended at max_turns with a corrupted result.
 
-`inspect` posts no input and crops its zoom from the turn's own frame, so a
+`inspect` posts no input and requests a zoom of the next turn's frame, so a
 changed screen cannot make it act on the wrong thing: it is not stale-checked,
 and an `inspect` the client still fails is fed back to the model without
 interrupting the turn (like a drawing the client could not show).

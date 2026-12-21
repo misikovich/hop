@@ -157,6 +157,7 @@ def check_base_url(vendor: str, url: str) -> None:
 # The repeat detector and Esc twice still stop a run that goes nowhere.
 DEFAULT_MAX_TURNS = 6
 DRIVE_MAX_TURNS = 10
+BACKGROUND_PROGRESS_TURNS = 4
 
 
 @dataclass
@@ -335,12 +336,14 @@ class Config:
         envs.insert(0, env_name)
 
     def turns_for(self, mode: str) -> int:
-        """The turn limit for a run in `mode` (dry-run, background, drive,
-        guide). The user's own max_turns wins; otherwise Drive gets more
-        turns than the other modes."""
+        """Initial turn limit. An explicit max_turns also disables extensions."""
         if self.max_turns > 0:
             return self.max_turns
         return DRIVE_MAX_TURNS if mode == "drive" else DEFAULT_MAX_TURNS
+
+    def progress_turns_for(self, mode: str) -> int:
+        """How many extra turns visible progress can add to a run."""
+        return BACKGROUND_PROGRESS_TURNS if mode == "background" and not self.max_turns else 0
 
     def public_dict(self) -> dict[str, Any]:
         """Config for logs. Contains env var names only, never values."""

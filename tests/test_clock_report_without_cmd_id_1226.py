@@ -2,7 +2,7 @@
 
 A line the brain refuses before it gets a command id (in Background mode a
 system shortcut such as `press win+r`, which a planner may write for "open
-Notepad") still gets an app-response watcher outside dry-run. Once the screen
+Notepad") used to get an app-response watcher outside dry-run. Once the screen
 changed, report_updates re-sent its clock and indexed timing.extra["cmd_id"],
 which a refused line never has, and the task crashed. Such a line is now not
 reported (the client never ran it). A results message with an entry that has
@@ -33,8 +33,8 @@ def test_a_refused_shortcut_with_a_changed_screen_does_not_crash_the_task(monkey
             # the next turn's line comes first.
             done = (await until(ws, "computer.commands"))["cmds"][0]
             assert done["line"] == 'done "opened"'
-            # The screen changes while cmd+space's app-response watcher still waits
-            # (app_response_timeout_s), so the refused line gets a response time.
+            # A screen change during the old watcher window must not generate
+            # a clock report for the refused line.
             await ws.send(frame(seq=18, color="black"))
             await send(ws, "media.frame.meta", seq=18, display=7)
             await asyncio.sleep(0.3)
